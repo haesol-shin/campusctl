@@ -66,7 +66,7 @@ Catalog generated 1 second ago.
 
 서로 다른 ID 여러 개를 가져올 때는 `--out`을 빼세요. JSON의 `result.items`는 요청 순서대로 나오며, 각 항목에 `outcome`이 있습니다. 일부만 완료되거나 실패한 항목에는 `reason_code`가, 완료되거나 일부만 완료된 항목에는 `source_package`가 있습니다. fetch는 로컬 Chromium의 화면 표시·headless 모드를 지원하며 과제를 제출하지 않습니다. 공지 상세를 열면 일반적인 읽기 동작으로 조회수가 한 번 늘거나 읽음 상태가 바뀔 수 있습니다. 공지 첨부파일은 다운로드하지 않고 생략합니다.
 
-공지는 과목별 게시판에서 가져옵니다. 할 일 목록에 일치하는 행이 없으면 읽음 여부는 알 수 없습니다. 게시판에 다음 페이지가 있으면 `notice-board-paginated`가 표시되고 그 과목의 이전 목록은 유지됩니다. 해당 과목 게시판을 LMS에서 확인하세요. 자세한 계약은 [과제](contracts/assignments.md#selected-detail-fetch)와 [공지](contracts/notices.md#selected-detail-fetch)를 보세요.
+공지는 과목별 게시판에서 가져옵니다. 할 일 목록에 일치하는 행이 없으면 읽음 여부는 알 수 없습니다. 게시판에 다음 페이지가 있으면 `notice-board-paginated`가 표시되고 그 과목의 이전 목록은 유지됩니다. 해당 과목 게시판을 LMS에서 확인하세요. 수강 목록에서 빠진 종료 과목의 할 일 행은 LMS가 보여 주는 동안 그 과목 아래에 계속 표시됩니다. 수강 중이거나 이전 목록에 있던 과목과 일치하지 않는 과목명의 행이 있으면 동기화가 실패하며, 오류에 해당 행 수가 표시됩니다. 자세한 계약은 [과제](contracts/assignments.md#selected-detail-fetch)와 [공지](contracts/notices.md#selected-detail-fetch)를 보세요.
 
 ## 자료 다운로드
 

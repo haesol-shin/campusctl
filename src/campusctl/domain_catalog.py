@@ -5,13 +5,17 @@ import json
 import os
 import tempfile
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from campusctl.catalog import SCHEMA_VERSION
 from campusctl.envelope import CampusError
 from campusctl.paths import data_dir, ensure_private_dir
+
+# A course that left the roster stays in a full-sync catalog this long (days), so a notice
+# posted after the term (exam results) still finds its course; the to-do list extends it.
+OUTSIDE_RETENTION_DAYS = 60
 
 Domain = Literal["assignments", "notices", "materials"]
 _DOMAINS = frozenset({"assignments", "notices", "materials"})
@@ -246,7 +250,17 @@ def merge_domain_catalog(  # noqa: C901
     successful_course_ids: set[str],
     failed_courses: list[dict[str, str]],
     selected_course_id: str | None = None,
+    outside_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """Merge one sync into the previous catalog.
+
+    ``outside_rows`` are fresh rows of previous-catalog courses that left the roster but that the
+    LMS still reports (finished courses in the to-do list). A full sync keeps those courses and
+    lists their rows (fresh read state over the previous rows) instead of removing them; a
+    filtered sync ignores them. When ``outside_rows`` is given (even empty), every previous
+    course outside the roster is stamped with ``left_roster_at`` and kept with its rows for
+    ``OUTSIDE_RETENTION_DAYS`` (and while the to-do lists it), so a later notice of a finished course still matches.
+    """
     key = _domain_key(domain)
     old_courses, old_failures, old_rows = _catalog_rows(previous, key)
     old_courses_by_id = _unique_courses(old_courses, context="previous catalog")
@@ -333,6 +347,25 @@ def merge_domain_catalog(  # noqa: C901
             "reason": "course-sync-failed",
         }
     partial = bool(effective_failures)
+    carried: dict[str, list[dict[str, Any]]] = {}
+    for row in _unique_rows(outside_rows or [], context="outside rows"):
+        course_id = _row_course_id(row, context="outside rows")
+        if course_id in roster_by_id or course_id not in old_courses_by_id:
+            raise _merge_invalid("outside rows belong to a course that is not a previous non-roster course")
+        carried.setdefault(course_id, []).append(row)
+    carried_rows: list[dict[str, Any]] = []
+    for course_id, fresh_rows in carried.items():
+        fresh_by_id = {row["entity_id"]: row for row in fresh_rows}
+        seen: set[str] = set()
+        for old in old_rows:
+            if _row_course_id(old, context="previous catalog") != course_id:
+                continue
+            fresh = fresh_by_id.get(old["entity_id"])
+            seen.add(old["entity_id"])
+            carried_rows.append(
+                old if fresh is None else {**old, "status": fresh["status"], "is_unread": fresh["is_unread"]}
+            )
+        carried_rows.extend(row for row in fresh_rows if row["entity_id"] not in seen)
     deferred: dict[str, dict[str, str]] = {}
     if partial:
         for course_id, old_course in old_courses_by_id.items():
@@ -344,23 +377,43 @@ def merge_domain_catalog(  # noqa: C901
                     "reason": "removal-deferred",
                 }
 
+    today = datetime.now(UTC).date()
+    stamps: dict[str, str] = {}
+    retained: set[str] = set()
+    for course_id, old_course in old_courses_by_id.items():
+        if course_id in roster_by_id:
+            continue
+        stamp = old_course.get("left_roster_at")
+        try:
+            left = date.fromisoformat(stamp) if isinstance(stamp, str) else None
+        except ValueError:
+            left = None
+        stamps[course_id] = stamp if left is not None else today.isoformat()
+        if outside_rows is not None and (
+            course_id in carried or (today - (left or today)).days < OUTSIDE_RETENTION_DAYS
+        ):
+            retained.add(course_id)
     merged_courses = list(roster)
     merged_courses.extend(
-        course
+        course if outside_rows is None else {**course, "left_roster_at": stamps[course["course_id"]]}
         for course in old_courses
-        if _course_id(course, context="previous catalog") not in roster_by_id and partial
+        if _course_id(course, context="previous catalog") not in roster_by_id
+        and (partial or course["course_id"] in retained)
     )
     merged_failures = [*effective_failures.values(), *deferred.values()]
     merged_rows = [
         row
         for row in old_rows
         if _row_course_id(row, context="previous catalog") not in successful
+        and _row_course_id(row, context="previous catalog") not in carried
         and (
             _row_course_id(row, context="previous catalog") in effective_failures
             or _row_course_id(row, context="previous catalog") in deferred
+            or _row_course_id(row, context="previous catalog") in retained
         )
     ]
     merged_rows.extend(row for row in rows if _row_course_id(row, context="incoming rows") in successful)
+    merged_rows.extend(carried_rows)
     _unique_courses(merged_courses, context="merged catalog")
     _unique_rows(merged_rows, context="merged catalog")
     return {

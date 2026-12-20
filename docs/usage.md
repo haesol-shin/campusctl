@@ -66,7 +66,7 @@ If playback fails with `player-frame-unavailable`, another session for the same 
 
 With multiple distinct IDs, omit `--out`. JSON returns ordered `result.items`: each item has an `outcome`, partial or failed items have a `reason_code`, and completed or partial items have a `source_package`. Fetch supports local headed and headless Chromium and never submits assignments. Opening a notice detail may add one view and change its read state through ordinary reading; notice attachments are omitted, not downloaded.
 
-Notices come from each course board. Read state is unknown when no matching to-do row exists. If a board has additional pages, `notice-board-paginated` keeps that course's previous rows; check its board in the LMS. See the [assignment](contracts/assignments.md#selected-detail-fetch) and [notice](contracts/notices.md#selected-detail-fetch) contracts.
+Notices come from each course board. Read state is unknown when no matching to-do row exists. If a board has additional pages, `notice-board-paginated` keeps that course's previous rows; check its board in the LMS. To-do rows of a finished course that left the roster stay listed under that course while the LMS still shows them; a to-do row whose course label matches no enrolled or previous course fails the sync, and the error says how many rows. See the [assignment](contracts/assignments.md#selected-detail-fetch) and [notice](contracts/notices.md#selected-detail-fetch) contracts.
 
 ## Materials and downloads
 

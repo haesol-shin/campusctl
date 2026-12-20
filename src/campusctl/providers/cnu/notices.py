@@ -181,34 +181,50 @@ def _read_state(value: object) -> tuple[str | None, bool | None]:
     return None, None
 
 
-def parse_notice_rows(
-    raw_rows: list[dict[str, Any]], courses: list[dict[str, Any]], *, selected_course_id: str | None = None
-) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
-    """Map every global row to exactly one enrolled course; reject entire ambiguous courses.
+def parse_notice_rows(  # noqa: C901
+    raw_rows: list[dict[str, Any]],
+    courses: list[dict[str, Any]],
+    *,
+    selected_course_id: str | None = None,
+    outside_courses: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
+    """Map every global row to exactly one course; reject entire ambiguous courses.
 
-    Return course-indexed rows and failed course IDs. An unassignable row poisons
-    the full roster, or just the selected course for a filtered scan.
+    A row matches an enrolled course by label first. A label that matches no enrolled course
+    may match exactly one of ``outside_courses`` (courses of the previous catalog that left the
+    roster, e.g. at a term change); such rows are listed under that course and never fail the
+    roster. A label in neither set is unknown: it poisons the full roster, or just the selected
+    course for a filtered scan, and is counted in the third result item (rows only, no labels).
+
+    Return course-indexed rows (roster courses always present, outside courses only when they
+    have rows), failed course IDs and the number of rows with an unknown label.
     """
     labels: dict[str, list[dict[str, Any]]] = {}
-    result = {course["course_id"]: [] for course in courses}
+    roster_ids = [course["course_id"] for course in courses]
+    result: dict[str, list[dict[str, Any]]] = {course_id: [] for course_id in roster_ids}
     failures: set[str] = set()
+    unknown = 0
     for course in courses:
         labels.setdefault(course["label"], []).append(course)
+    outside_labels: dict[str, list[dict[str, Any]]] = {}
+    for course in outside_courses:
+        if course["course_id"] not in result and course["label"] not in labels:
+            outside_labels.setdefault(course["label"], []).append(course)
     for raw in raw_rows:
         if not isinstance(raw, dict):
-            failures.update(result if selected_course_id is None else [selected_course_id])
+            failures.update(roster_ids if selected_course_id is None else [selected_course_id])
             continue
         if isinstance(raw.get("text"), str) and not all(
             isinstance(raw.get(key), str) and raw[key].strip() for key in ("number", "course_label", "title", "date")
         ):
-            labels_sorted = sorted(labels, key=len, reverse=True)
+            labels_sorted = sorted({*labels, *outside_labels}, key=len, reverse=True)
             expression = re.compile(
                 rf"(\d+)\s*({'|'.join(re.escape(label) for label in labels_sorted)})\s*([\s\S]+?)\s*"
                 r"(\d{4}-\d{2}-\d{2}\s*\d{2}:\d{2})\s*(읽지않음|읽음)"
             )
             matches = expression.findall(raw["text"])
             if len(matches) != 1:
-                failures.update(result if selected_course_id is None else [selected_course_id])
+                failures.update(roster_ids if selected_course_id is None else [selected_course_id])
                 continue
             number, label_text, title_text, date_text, state = matches[0]
             raw = {
@@ -222,13 +238,15 @@ def parse_notice_rows(
         label = raw.get("course_label")
         label = label.strip() if isinstance(label, str) else None
         matched = labels.get(label, []) if label is not None else []
-        if len(matched) != 1:
-            failures.update(
-                (course["course_id"] for course in matched)
-                if matched
-                else (result if selected_course_id is None else [selected_course_id])
-            )
+        if len(matched) > 1:
+            failures.update(course["course_id"] for course in matched)
             continue
+        if not matched:
+            matched = outside_labels.get(label, []) if label is not None else []
+            if len(matched) != 1:
+                unknown += 1
+                failures.update(roster_ids if selected_course_id is None else [selected_course_id])
+                continue
         course = matched[0]
         cid = course["course_id"]
         if selected_course_id is not None and cid != selected_course_id:
@@ -266,12 +284,12 @@ def parse_notice_rows(
             "native_id": raw.get("native_id") if isinstance(raw.get("native_id"), str) else None,
             "has_attachments": attachment if type(attachment) is bool else None,
         }
-        result[cid].append(item)
+        result.setdefault(cid, []).append(item)
     for cid, rows in result.items():
         counts = Counter(row["entity_id"] for row in rows)
         if any(count != 1 for count in counts.values()):
             failures.add(cid)
-    return result, failures
+    return result, failures, unknown
 
 
 def parse_legacy_notice_text(
@@ -289,7 +307,8 @@ def parse_legacy_notice_text(
         {"number": num, "course_label": label.strip(), "title": title, "date": date, "read_yn": status}
         for num, label, title, date, status in expression.findall(text)
     ]
-    return parse_notice_rows(raw, courses)
+    rows, failures, _ = parse_notice_rows(raw, courses)
+    return rows, failures
 
 
 class _TodoCapture:
@@ -838,11 +857,12 @@ async def collect_notice_todo(
     *,
     capture: _TodoCapture,
     selected_course_id: str | None = None,
-) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    outside_courses: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
     """Read the committed global to-do once; failure cannot confirm an empty board."""
     with profile_span("todo", domain="notices"):
         rows = await _grid_snapshot(page, capture)
-        return parse_notice_rows(rows, courses, selected_course_id=selected_course_id)
+        return parse_notice_rows(rows, courses, selected_course_id=selected_course_id, outside_courses=outside_courses)
 
 
 def arm_notice_capture(page: Any) -> _NoticeCapture:

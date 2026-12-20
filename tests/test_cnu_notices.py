@@ -305,7 +305,7 @@ def test_legacy_parser_golden_fixture() -> None:
 
 def test_board_rows_preserve_native_todo_identity_and_nullable_metadata() -> None:
     native = native_board_id(100)
-    todo, failures = notices.parse_notice_rows(
+    todo, failures, _ = notices.parse_notice_rows(
         [
             {
                 "number": "7",
@@ -348,7 +348,7 @@ def test_board_rows_preserve_native_todo_identity_and_nullable_metadata() -> Non
 
 
 def test_unique_legacy_todo_join_and_ambiguous_identity() -> None:
-    todo, failures = notices.parse_notice_rows(
+    todo, failures, _ = notices.parse_notice_rows(
         [
             {
                 "number": "17",
@@ -373,7 +373,7 @@ def test_unique_legacy_todo_join_and_ambiguous_identity() -> None:
 
 
 def test_malformed_todo_identity_fails_only_affected_course() -> None:
-    rows, failures = notices.parse_notice_rows(
+    rows, failures, _ = notices.parse_notice_rows(
         [
             {
                 "number": "",
@@ -554,11 +554,11 @@ def test_completed_empty_todo_grid_preserves_empty_course_rows(monkeypatch: pyte
     monkeypatch.setattr(notices, "_ORIGIN", L)
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
-    rows, failures = asyncio.run(collect())
+    rows, failures, _ = asyncio.run(collect())
     assert rows == {"course-a": [], "course-b": []}
     assert failures == set()
 
@@ -643,11 +643,11 @@ def test_todo_paginates_by_rendered_next_when_response_has_more_rows(
     monkeypatch.setattr(notices, "_ORIGIN", L)
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
-    rows, failures = asyncio.run(drive(collect(), VirtualClock()))
+    rows, failures, _ = asyncio.run(drive(collect(), VirtualClock()))
     assert failures == set()
     assert [item["title"] for item in rows["course-a"]] == ["First", "Second"]
     assert [item["title"] for item in rows["course-b"]] == ["Third"]
@@ -678,14 +678,14 @@ def test_todo_accepts_filtered_grid_when_response_covers_total(
     monkeypatch.setattr(notices, "_ORIGIN", L)
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
     recorder = SpanRecorder(enabled=True, scope=("notices",))
     with profile_context(recorder):
         clock = VirtualClock()
-        rows, failures = asyncio.run(drive(collect(), clock))
+        rows, failures, _ = asyncio.run(drive(collect(), clock))
     assert failures == set()
     assert [item["title"] for item in rows["course-a"]] == ["Visible notice"]
     assert rows["course-b"] == []
@@ -713,11 +713,11 @@ def test_todo_without_pager_accepts_visible_rows_below_server_total(monkeypatch:
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
     clock = VirtualClock()
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
-    rows, failures = asyncio.run(drive(collect(), clock))
+    rows, failures, _ = asyncio.run(drive(collect(), clock))
     assert failures == set()
     assert [item["title"] for item in rows["course-a"]] == [f"Visible {number}" for number in range(1, 6)]
     assert rows["course-b"] == []
@@ -783,11 +783,11 @@ def test_todo_waits_for_late_rows_and_next_before_collecting(monkeypatch: pytest
     monkeypatch.setattr(notices, "_ORIGIN", L)
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
-    rows, failures = asyncio.run(drive(collect(), VirtualClock()))
+    rows, failures, _ = asyncio.run(drive(collect(), VirtualClock()))
     assert failures == set()
     assert [item["title"] for item in rows["course-a"]] == ["First", "Second"]
     assert [item["title"] for item in rows["course-b"]] == ["Third"]
@@ -858,11 +858,11 @@ def test_todo_waits_for_late_next_after_response_settles(
     monkeypatch.setattr(notices, "_ORIGIN", L)
     monkeypatch.setattr(notices, "_TODO_URL", L + "/std/todo")
 
-    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    async def collect() -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
         capture = await notices.open_notice_todo(page)
         return await notices.collect_notice_todo(page, COURSES, capture=capture)
 
-    rows, failures = asyncio.run(drive(collect(), clock))
+    rows, failures, _ = asyncio.run(drive(collect(), clock))
     assert failures == set()
     assert [item["title"] for item in rows["course-a"]] == ["First", "Second"]
     assert page.clicked_at is not None and 0.6 <= page.clicked_at < 1.5
@@ -1021,7 +1021,7 @@ def test_todo_unstable_grid_fails_without_publishing_rows(monkeypatch: pytest.Mo
 
 
 def test_multiple_legacy_todo_candidates_cannot_claim_one_board_notice() -> None:
-    todo, failures = notices.parse_notice_rows(
+    todo, failures, _ = notices.parse_notice_rows(
         [
             {
                 "number": number,
@@ -1041,7 +1041,7 @@ def test_multiple_legacy_todo_candidates_cannot_claim_one_board_notice() -> None
 
 
 def test_unmatched_todo_keeps_board_timestamp() -> None:
-    todo, failures = notices.parse_notice_rows(
+    todo, failures, _ = notices.parse_notice_rows(
         [
             {
                 "number": "7",
@@ -1149,3 +1149,68 @@ def test_failed_notice_navigation_releases_capture() -> None:
         assert not page.listeners
 
     asyncio.run(scenario())
+
+
+def _todo_row(number: str, label: str, *, state: str = "읽음") -> dict[str, str]:
+    return {
+        "number": number,
+        "course_label": label,
+        "title": "Result notice",
+        "date": "2026-12-01 09:00",
+        "read_yn": state,
+    }
+
+
+OUTSIDE = [{"course_id": "course-old", "label": "Finished Course", "class_no": None}]
+
+
+def test_outside_course_rows_are_listed_and_do_not_fail_the_roster() -> None:
+    rows, failures, unknown = notices.parse_notice_rows(
+        [_todo_row("1", "Example Course"), _todo_row("2", "Finished Course", state="읽지않음")],
+        COURSES,
+        outside_courses=OUTSIDE,
+    )
+    assert failures == set() and unknown == 0
+    assert [item["course"] for item in rows["course-old"]] == [{"id": "course-old", "label": "Finished Course"}]
+    assert rows["course-old"][0]["is_unread"] is True
+    assert len(rows["course-a"]) == 1 and rows["course-b"] == []
+
+
+def test_unknown_label_still_fails_every_roster_course_and_is_counted() -> None:
+    rows, failures, unknown = notices.parse_notice_rows(
+        [_todo_row("1", "Finished Course"), _todo_row("2", "Nowhere 101"), _todo_row("3", "Nowhere 102")],
+        COURSES,
+        outside_courses=OUTSIDE,
+    )
+    assert failures == {"course-a", "course-b"} and unknown == 2
+    assert "Nowhere 101" not in repr(failures)
+
+
+def test_filtered_scan_fails_only_selected_course_for_unknown_label() -> None:
+    rows, failures, unknown = notices.parse_notice_rows(
+        [_todo_row("1", "Finished Course"), _todo_row("2", "Nowhere 101")],
+        COURSES,
+        selected_course_id="course-b",
+        outside_courses=OUTSIDE,
+    )
+    assert failures == {"course-b"} and unknown == 1
+    assert "course-old" not in rows
+
+
+def test_roster_label_wins_over_outside_course_with_same_label() -> None:
+    rows, failures, unknown = notices.parse_notice_rows(
+        [_todo_row("1", "Example Course")],
+        COURSES,
+        outside_courses=[{"course_id": "course-old", "label": "Example Course", "class_no": None}],
+    )
+    assert failures == set() and unknown == 0
+    assert len(rows["course-a"]) == 1 and "course-old" not in rows
+
+
+def test_ambiguous_outside_label_is_unknown() -> None:
+    _, failures, unknown = notices.parse_notice_rows(
+        [_todo_row("1", "Finished Course")],
+        COURSES,
+        outside_courses=[*OUTSIDE, {"course_id": "course-old-2", "label": "Finished Course", "class_no": None}],
+    )
+    assert failures == {"course-a", "course-b"} and unknown == 1
