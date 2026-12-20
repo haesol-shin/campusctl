@@ -72,8 +72,11 @@ class _Stage:
     successful: set[str] = field(default_factory=set)
     failures: list[dict[str, str]] = field(default_factory=list)
     errors: list[CampusError] = field(default_factory=list)
+    outside_rows: list[dict[str, Any]] = field(default_factory=list)
 
-    def fail(self, domain: str, course: dict[str, Any], step: str, error: Exception | None = None) -> None:
+    def fail(
+        self, domain: str, course: dict[str, Any], step: str, error: Exception | None = None, detail: str | None = None
+    ) -> None:
         if course["course_id"] in self.successful or any(
             failed["course_id"] == course["course_id"] for failed in self.failures
         ):
@@ -86,7 +89,7 @@ class _Stage:
         }:
             reason = error.code
         self.failures.append({"course_id": course["course_id"], "label": course["label"], "reason": reason})
-        detail = _error_detail(error) if error is not None else "prerequisite unavailable"
+        detail = _error_detail(error) if error is not None else detail or "prerequisite unavailable"
         self.errors.append(
             CampusError(
                 reason,
@@ -326,9 +329,29 @@ async def _todo(
     page: Any,
     courses: list[dict[str, Any]],
     selected_course_id: str | None,
-) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    outside_courses: list[dict[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
     capture = await notices.open_notice_todo(page)
-    return await notices.collect_notice_todo(page, courses, capture=capture, selected_course_id=selected_course_id)
+    return await notices.collect_notice_todo(
+        page, courses, capture=capture, selected_course_id=selected_course_id, outside_courses=outside_courses
+    )
+
+
+def _previous_outside_courses(root: Path, roster: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Courses of the previous notices catalog that are no longer enrolled, e.g. after a term change."""
+    try:
+        previous = read_domain_catalog("notices", domain_catalog_path("notices", root))
+    except CampusError:
+        return []
+    enrolled = {course["course_id"] for course in roster}
+    return [
+        course
+        for course in previous["courses"]
+        if isinstance(course, dict)
+        and isinstance(course.get("course_id"), str)
+        and isinstance(course.get("label"), str)
+        and course["course_id"] not in enrolled
+    ]
 
 
 def _stage_catalog(
@@ -367,6 +390,7 @@ def _stage_catalog(
                 successful_course_ids=stage.successful,
                 failed_courses=stage.failures,
                 selected_course_id=selected_course_id,
+                outside_rows=stage.outside_rows if domain == "notices" else None,
             )
     if domain == "lectures":
         validate_lecture_catalog(merged, catalog_path(root))
@@ -459,11 +483,35 @@ async def sync_all(  # noqa: C901
                 todo_rows: dict[str, list[dict[str, Any]]] = {}
                 todo_failures: set[str] = set()
                 todo_error: Exception | None = None
+                todo_detail: str | None = None
+                outside_courses: list[dict[str, Any]] = []
                 if "notices" in domains:
                     session_step = "todo snapshot"
                     try:
                         with browser.profile_labels(page_kind="todo", domain="notices", course=None):
-                            todo_rows, todo_failures = await _todo(page, roster, course_id)
+                            outside_courses = _previous_outside_courses(root, roster)
+                            todo_rows, todo_failures, unknown_rows = await _todo(
+                                page, roster, course_id, outside_courses
+                            )
+                        if unknown_rows:
+                            todo_detail = (
+                                f"{unknown_rows} to-do rows had a label matching no enrolled or previous course"
+                            )
+                        enrolled_ids = {course["course_id"] for course in roster}
+                        for outside in outside_courses:
+                            if outside["course_id"] in todo_failures:
+                                staged["notices"].fail(
+                                    "notices",
+                                    outside,
+                                    "todo extraction",
+                                    detail="to-do rows of a finished course were malformed or duplicated",
+                                )
+                        staged["notices"].outside_rows = [
+                            row
+                            for cid, rows in todo_rows.items()
+                            if cid not in enrolled_ids and cid not in todo_failures
+                            for row in rows
+                        ]
                     except Exception as error:
                         # A failed global read cannot attest to any selected notice board.
                         todo_error = error
@@ -503,7 +551,7 @@ async def sync_all(  # noqa: C901
                     selected_before = True
                     for domain_index, domain in enumerate(domains):
                         if domain == "notices" and course["course_id"] in todo_failures:
-                            staged[domain].fail(domain, course, "todo extraction", todo_error)
+                            staged[domain].fail(domain, course, "todo extraction", todo_error, todo_detail)
                             continue
                         try:
                             rows = await _section(page, ordinal, domain, course, roster, todo_rows)

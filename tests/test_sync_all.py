@@ -81,6 +81,7 @@ def _document(
     delayed_topbar: bool = False,
     archive_count_mismatch: bool = False,
     malformed_todo: bool = False,
+    extra_todo_labels: tuple[str, ...] = (),
     third_party: tuple[str, str, str] | None = None,
     external_probe: tuple[str, str, str] | None = None,
     background_request: bool = False,
@@ -128,12 +129,13 @@ def _document(
         # The global to-do page deliberately has no selected-course menu.
         rows = "".join(
             f"""<div class="tabulator-row"><span class="tabulator-cell" tabulator-field="no">{i}</span>
-<span class="tabulator-cell" tabulator-field="course_nm">Fixture Course {i}</span>
+<span class="tabulator-cell" tabulator-field="course_nm">{label}</span>
 <span class="tabulator-cell" tabulator-field="title">Fixture notice</span>
 <span class="tabulator-cell" tabulator-field="date">{"invalid-date" if malformed_todo and i == 1 else "2026-09-02 09:00"}</span>
 <span class="tabulator-cell" tabulator-field="read_yn">읽지않음</span>
 <a data-boarditem_no="TB_L_BOARDITEM{i}01">Notice</a></div>"""
-            for i in range(1, 8)
+            for i, label in [(i, f"Fixture Course {i}") for i in range(1, 8)]
+            + [(8 + n, label) for n, label in enumerate(extra_todo_labels)]
         )
         body = f"""<div id="noticeList"><div class="tabulator">{rows}</div></div>
 <script>fetch('/api/v1/board/std/notice/list',{{method:'POST'}});</script>"""
@@ -204,6 +206,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.first_course_section_redirect = False
         self.delayed_topbar = False
         self.malformed_todo = False
+        self.extra_todo_labels: tuple[str, ...] = ()
         self.todo_redirect = False
         self.third_party: tuple[str, str, str] | None = None
         self.external_probe: tuple[str, str, str] | None = None
@@ -266,6 +269,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     delayed_topbar=self.server.delayed_topbar,
                     archive_count_mismatch=self.server.archive_count_mismatch,
                     malformed_todo=self.server.malformed_todo,
+                    extra_todo_labels=self.server.extra_todo_labels,
                     third_party=self.server.third_party,
                     external_probe=self.server.external_probe,
                     background_request=self.server.background_request,
@@ -1204,6 +1208,76 @@ def test_first_course_todo_failure_preserves_notice_and_continues_archive(
             path == "/std/todo" for _, path, _ in server.requests
         ) == 1
         assert sum(path == "/std/archive" and method == "GET" for method, path, _ in server.requests) == len(IDS)
+
+
+def _write_old_notice_catalog(root: Path, old_row: dict[str, Any]) -> dict[str, Any]:
+    old_course = {"course_id": "retired.invalid", "label": "Retired Course", "class_no": "01"}
+    write_domain_catalog(
+        "notices",
+        {
+            "schema_version": 1,
+            "generated_at": "2026-08-01T00:00:00Z",
+            "enrollment_state": "known",
+            "courses": [old_course],
+            "failed_courses": [],
+            "notices": [old_row],
+        },
+        domain_catalog_path("notices", root),
+    )
+    return old_course
+
+
+def test_todo_rows_of_a_finished_course_do_not_fail_the_roster_and_stay_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_row = {
+        **_expected_row("notices", "retired.invalid", 1),
+        "entity_id": "cnu_notice:retired.invalid:2026-08-01 09%3A00:1",
+        "native_id": None,
+        "course": {"id": "retired.invalid", "label": "Retired Course"},
+        "date": "2026-08-01 09:00",
+        "status": "읽음",
+        "is_unread": False,
+    }
+    old_course = _write_old_notice_catalog(tmp_path, old_row)
+    with fixture_server() as server:
+        server.extra_todo_labels = ("Retired Course",)
+        config = _install_fixture(monkeypatch, server)
+        result, errors = run_sync(
+            config, tmp_path, ("notices", "materials"), None, collector=sync_all.sync_all, headless=True
+        )
+        assert errors is None
+        assert result["domains"]["notices"]["status"] == "ok"
+        catalog = read_domain_catalog("notices", domain_catalog_path("notices", tmp_path))
+        assert catalog["courses"][: len(COURSES)] == COURSES
+        (kept,) = catalog["courses"][len(COURSES) :]
+        assert {key: kept[key] for key in old_course} == old_course and "left_roster_at" in kept
+        assert catalog["failed_courses"] == []
+        assert catalog["notices"][: len(IDS)] == [_expected_row("notices", cid, n) for n, cid in enumerate(IDS, 1)]
+        old_rows = [row for row in catalog["notices"] if row["course"]["id"] == "retired.invalid"]
+        assert old_rows[0] == old_row
+        (listed,) = old_rows[1:]
+        assert listed["course"] == {"id": "retired.invalid", "label": "Retired Course"}
+        assert listed["is_unread"] is True and listed["date"] == "2026-09-02 09:00"
+
+
+def test_unknown_todo_label_fails_with_a_count_and_never_names_the_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fixture_server() as server:
+        server.extra_todo_labels = ("Mystery Course", "Mystery Course")
+        config = _install_fixture(monkeypatch, server)
+        result, errors = run_sync(
+            config, tmp_path, ("notices", "materials"), None, collector=sync_all.sync_all, headless=True
+        )
+        assert errors is not None
+        messages = [error["message"] for error in result["domains"]["notices"]["errors"]]
+        assert len(messages) == len(IDS)
+        assert all(
+            "at todo extraction: 2 to-do rows had a label matching no enrolled or previous course" in m
+            for m in messages
+        )
+        assert not any("Mystery" in m for m in messages)
 
 
 def test_failed_todo_navigation_restores_roster_before_archive_menu(

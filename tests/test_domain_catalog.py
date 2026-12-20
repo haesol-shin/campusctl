@@ -243,3 +243,110 @@ def test_merge_rejects_duplicate_course_and_row_ids() -> None:
             successful_course_ids={"course-a"},
             failed_courses=[],
         )
+
+
+def _notice(course_id: str, label: str, number: str, *, unread: bool, title: str = "Notice") -> dict[str, Any]:
+    return {
+        "entity_id": f"cnu_notice:{course_id}:2026-12-01:{number}",
+        "course": {"id": course_id, "label": label},
+        "title": title,
+        "status": "읽지않음" if unread else "읽음",
+        "is_unread": unread,
+    }
+
+
+def test_full_sync_keeps_outside_roster_courses_that_the_todo_still_lists() -> None:
+    now = {"course_id": "now", "label": "Now"}
+    old = {"course_id": "old", "label": "Old"}
+    gone = {"course_id": "gone", "label": "Gone"}
+    previous = {
+        "schema_version": 1,
+        "generated_at": "2026-08-01T00:00:00Z",
+        "enrollment_state": "known",
+        "courses": [old, gone],
+        "failed_courses": [],
+        "notices": [
+            _notice("old", "Old", "1", unread=True, title="Board title"),
+            _notice("gone", "Gone", "1", unread=False),
+        ],
+    }
+    merged = merge_domain_catalog(
+        "notices",
+        previous,
+        [now],
+        [_notice("now", "Now", "1", unread=True)],
+        successful_course_ids={"now"},
+        failed_courses=[],
+        outside_rows=[_notice("old", "Old", "1", unread=False), _notice("old", "Old", "2", unread=True)],
+    )
+    assert [course["course_id"] for course in merged["courses"]] == ["now", "old", "gone"]
+    assert merged["failed_courses"] == []
+    assert [(row["course"]["id"], row["entity_id"][-1], row["is_unread"]) for row in merged["notices"]] == [
+        ("gone", "1", False),
+        ("now", "1", True),
+        ("old", "1", False),
+        ("old", "2", True),
+    ]
+    assert merged["notices"][2]["title"] == "Board title"
+
+
+def test_outside_rows_of_an_unknown_course_are_rejected() -> None:
+    with pytest.raises(CampusError) as error:
+        merge_domain_catalog(
+            "notices",
+            None,
+            [{"course_id": "now", "label": "Now"}],
+            [],
+            successful_course_ids={"now"},
+            failed_courses=[],
+            outside_rows=[_notice("old", "Old", "1", unread=True)],
+        )
+    assert error.value.code == "catalog-invalid"
+
+
+def _outside_previous(*courses: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "generated_at": "2026-08-01T00:00:00Z",
+        "enrollment_state": "known",
+        "courses": list(courses),
+        "failed_courses": [],
+        "notices": [_notice(course["course_id"], course["label"], "1", unread=False) for course in courses],
+    }
+
+
+def _full_merge(previous: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return merge_domain_catalog(
+        "notices",
+        previous,
+        [{"course_id": "now", "label": "Now"}],
+        [],
+        successful_course_ids={"now"},
+        failed_courses=kwargs.pop("failed_courses", []),
+        outside_rows=kwargs.pop("outside_rows", []),
+        **kwargs,
+    )
+
+
+def test_finished_course_absent_from_todo_is_kept_until_its_notice_appears() -> None:
+    first = _full_merge(_outside_previous({"course_id": "gone", "label": "Gone"}))
+    (kept,) = first["courses"][1:]
+    assert kept["course_id"] == "gone" and kept["left_roster_at"] == datetime.now(UTC).date().isoformat()
+    second = _full_merge(first, outside_rows=[_notice("gone", "Gone", "2", unread=True)])
+    assert [row["entity_id"][-1] for row in second["notices"]] == ["1", "2"]
+
+
+def test_finished_course_is_dropped_after_retention_without_todo_rows() -> None:
+    stale = {"course_id": "gone", "label": "Gone", "left_roster_at": "2020-01-01"}
+    assert [c["course_id"] for c in _full_merge(_outside_previous(stale))["courses"]] == ["now"]
+    listed = _full_merge(_outside_previous(stale), outside_rows=[_notice("gone", "Gone", "2", unread=True)])
+    assert [c["course_id"] for c in listed["courses"]] == ["now", "gone"]
+
+
+def test_failed_finished_course_keeps_previous_rows_and_reports_failure() -> None:
+    merged = _full_merge(
+        _outside_previous({"course_id": "gone", "label": "Gone"}),
+        failed_courses=[{"course_id": "gone", "label": "Gone", "reason": "course-sync-failed"}],
+    )
+    assert merged["failed_courses"] == [{"course_id": "gone", "label": "Gone", "reason": "course-sync-failed"}]
+    assert [row["course"]["id"] for row in merged["notices"]] == ["gone"]
