@@ -82,6 +82,8 @@ def _document(
     archive_count_mismatch: bool = False,
     malformed_todo: bool = False,
     extra_todo_labels: tuple[str, ...] = (),
+    empty_todo: bool = False,
+    hidden_empty_marker: bool = False,
     third_party: tuple[str, str, str] | None = None,
     external_probe: tuple[str, str, str] | None = None,
     background_request: bool = False,
@@ -139,6 +141,12 @@ def _document(
         )
         body = f"""<div id="noticeList"><div class="tabulator">{rows}</div></div>
 <script>fetch('/api/v1/board/std/notice/list',{{method:'POST'}});</script>"""
+        if hidden_empty_marker:
+            body = '<div class="card-body">' + body + '<div id="noticeNoData" style="display:none">None</div></div>'
+        if empty_todo:
+            body = """<div class="card-body"><div id="noticeList" style="display:none"><div class="tabulator"></div></div>
+<div id="noticeNoData">No items</div><div></div></div>
+<script>fetch('/api/v1/board/std/notice/list',{method:'POST'});</script>"""
     elif path == "/std/notice":
         body = (
             _topbar()
@@ -207,6 +215,8 @@ class FixtureServer(ThreadingHTTPServer):
         self.delayed_topbar = False
         self.malformed_todo = False
         self.extra_todo_labels: tuple[str, ...] = ()
+        self.empty_todo = False
+        self.hidden_empty_marker = False
         self.todo_redirect = False
         self.third_party: tuple[str, str, str] | None = None
         self.external_probe: tuple[str, str, str] | None = None
@@ -270,6 +280,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     archive_count_mismatch=self.server.archive_count_mismatch,
                     malformed_todo=self.server.malformed_todo,
                     extra_todo_labels=self.server.extra_todo_labels,
+                    empty_todo=self.server.empty_todo,
+                    hidden_empty_marker=self.server.hidden_empty_marker,
                     third_party=self.server.third_party,
                     external_probe=self.server.external_probe,
                     background_request=self.server.background_request,
@@ -331,7 +343,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/api/v1/archive/getAttachFileList":
             self._respond({"body": [{"file_id": "file-1", "file_name": "Handout.pdf"}]})
         elif path == "/api/v1/board/std/notice/list":
-            self._respond({"header": {"code": 200}, "body": {"total": 7, "list": [{"number": n} for n in range(1, 8)]}})
+            count = 0 if self.server.empty_todo else 7
+            self._respond(
+                {
+                    "header": {"code": 200},
+                    "body": {"total": count, "tot_cnt": count, "list": [{"number": n} for n in range(1, count + 1)]},
+                }
+            )
         else:
             self._respond("Unreviewed fixture request", status=404)
 
@@ -1259,6 +1277,37 @@ def test_todo_rows_of_a_finished_course_do_not_fail_the_roster_and_stay_listed(
         (listed,) = old_rows[1:]
         assert listed["course"] == {"id": "retired.invalid", "label": "Retired Course"}
         assert listed["is_unread"] is True and listed["date"] == "2026-09-02 09:00"
+
+
+def test_empty_todo_list_with_sibling_marker_does_not_fail_notice_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fixture_server() as server:
+        server.empty_todo = True
+        config = _install_fixture(monkeypatch, server)
+        result, errors = run_sync(
+            config, tmp_path, ("notices", "materials"), None, collector=sync_all.sync_all, headless=True
+        )
+        assert errors is None
+        assert result["domains"]["notices"]["status"] == "ok"
+        catalog = read_domain_catalog("notices", domain_catalog_path("notices", tmp_path))
+        assert catalog["failed_courses"] == []
+        assert len(catalog["notices"]) == len(IDS)
+        assert {row["course"]["id"] for row in catalog["notices"]} == set(IDS)
+        assert sum(path == "/std/notice" and method == "GET" for method, path, _ in server.requests) == len(IDS)
+
+
+def test_rows_win_over_a_hidden_empty_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with fixture_server() as server:
+        server.hidden_empty_marker = True
+        config = _install_fixture(monkeypatch, server)
+        result, errors = run_sync(
+            config, tmp_path, ("notices", "materials"), None, collector=sync_all.sync_all, headless=True
+        )
+        assert errors is None
+        assert result["domains"]["notices"]["status"] == "ok"
+        catalog = read_domain_catalog("notices", domain_catalog_path("notices", tmp_path))
+        assert catalog["notices"] == [_expected_row("notices", cid, n) for n, cid in enumerate(IDS, 1)]
 
 
 def test_unknown_todo_label_fails_with_a_count_and_never_names_the_label(

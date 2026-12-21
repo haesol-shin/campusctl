@@ -47,7 +47,8 @@ _EXTRACT_GRID_JS = """() => {
             native_id: link?.getAttribute('data-boarditem_no') ||
                 new URL(link?.getAttribute('href') || '', location.href).searchParams.get('no')};
     });
-    const empty = grid.querySelector('#noticeNoData');
+    // The marker is a sibling of the grid on the real page, so search the document.
+    const empty = document.querySelector('#noticeNoData');
     const next = grid.querySelector('.tabulator-page[data-page="next"]');
     const more = grid.querySelector('[data-act="loadMore"], .load-more');
     const pagination = grid.querySelector('.tabulator-paginator, .tabulator-pages');
