@@ -2,6 +2,11 @@
 
 All notable changes to campusctl are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release dates follow the local date convention (KST, Asia/Seoul).
 
+## [0.7.2] - 2026-12-22
+
+### Fixed
+- An empty LMS to-do list no longer fails notices sync with `course-sync-failed`; the empty marker is now searched in the whole page, where the real LMS places it.
+
 ## [0.7.1] - 2026-12-20
 
 ### Fixed
