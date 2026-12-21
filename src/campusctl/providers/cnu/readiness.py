@@ -36,10 +36,11 @@ _ATTACHED = {
     "notices": ("tbody#table-body",),
     "archive": ("#table_list #listBody", "#totalCnt strong"),
 }
+# On the real page `#noticeNoData` is a sibling of the `#noticeList` grid, so search the document.
 _TODO_READY_JS = """() => {
     const grid = document.querySelector('#noticeList');
     if (!grid) return false;
-    const empty = grid.querySelector('#noticeNoData');
+    const empty = document.querySelector('#noticeNoData');
     const visible = !!empty && getComputedStyle(empty).display !== 'none' && getComputedStyle(empty).visibility !== 'hidden';
     return !!grid.querySelector('.tabulator-row') || visible;
 }"""
