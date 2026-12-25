@@ -2,6 +2,11 @@
 
 All notable changes to campusctl are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release dates follow the local date convention (KST, Asia/Seoul).
 
+## [0.7.3] - 2026-12-25
+
+### Fixed
+- LMS login through the new `apiCnuLmsLogin` endpoint no longer fails with `lms-unavailable`.
+
 ## [0.7.2] - 2026-12-22
 
 ### Fixed
