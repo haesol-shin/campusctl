@@ -53,6 +53,8 @@ async def prepare_course_section(
     config: dict[str, Any],
     course_id: str,
     section: Literal["course", "task", "archive"],
+    *,
+    term: str | None = None,
 ) -> None:
     """Enter the course and wait for its menu before arming a section response."""
     if not isinstance(course_id, str) or not course_id:
@@ -60,6 +62,10 @@ async def prepare_course_section(
     if section not in _SECTION_SELECTORS:
         raise ValueError("section must be course, task, or archive")
 
+    if term:
+        from .courses import select_term
+
+        await select_term(page, term)
     course_selector = f'[data-act="moveLecture"][data-courseid={_css_string(course_id)}]'
     with profile_span("wait", wait_kind="action", page_kind="course-entry"):
         await bounded(page.click(course_selector), PROTOCOL_TIMEOUT_SECONDS, "opening a CNU course")

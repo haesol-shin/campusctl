@@ -32,6 +32,7 @@ def _mapping(value: Any, key: str, path: Path) -> dict[str, Any]:
     return value
 
 
+_TERM = re.compile(r"[0-9]{4}/[0-9]{2}")
 _PLACEHOLDERS = {"course", "course_id", "semester"}
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?\Z", re.I)
 
@@ -154,6 +155,12 @@ def validate_config(config: Any, *, path: Path) -> dict[str, Any]:
         raise _invalid(path, "playback.default_speed", "expected one of the supported speeds")
 
     validate_materials(root, path)
+
+    terms = _mapping(root.get("sync", {}), "sync", path).get("terms", [])
+    if not isinstance(terms, list) or any(not isinstance(term, str) or not _TERM.fullmatch(term) for term in terms):
+        raise _invalid(path, "sync.terms", "expected a list of YYYY/NN terms")
+    if len(set(terms)) != len(terms):
+        raise _invalid(path, "sync.terms", "duplicate term")
 
     return root
 

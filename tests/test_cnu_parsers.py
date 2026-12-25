@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+
+import pytest
+
+from campusctl.envelope import CampusError
+from campusctl.providers.cnu import courses as courses_module
+from campusctl.providers.cnu.assignments import parse_assignment_rows
 from campusctl.providers.cnu.courses import parse_courses
 from campusctl.providers.cnu.lectures import parse_learning_rows, parse_progress_seconds, progress_is_full
+from campusctl.providers.cnu.materials import _target_row
+from campusctl.providers.cnu.notices import parse_board_rows, parse_notice_rows
 
 
 def test_parse_courses_deduplicates_and_drops_missing_ids() -> None:
@@ -222,3 +231,41 @@ def test_parse_learning_rows_marks_only_fully_watched_not_counted_rows_recorded(
 
 def test_parse_learning_rows_requires_course_id() -> None:
     assert parse_learning_rows([{"id": "row-1", "moduletype": "LV"}], {"label": "Course A"}) == []
+
+
+def test_rows_carry_the_term_of_a_course_read_through_the_list() -> None:
+    course = {"course_id": "course-a", "label": "Course A", "term": "2026/20"}
+    tagged = {"id": "course-a", "label": "Course A", "term": "2026/20"}
+    lecture = parse_learning_rows([{"id": "row-1", "moduletype": "LV"}], course)
+    assignment = parse_assignment_rows([{"task_id": "TB_L_REPORT101", "title": "Task"}], course)
+    board = {"native_id": "TB_L_BOARDITEM101", "number": "1", "title": "Notice", "date": "2026-09-02 09:00"}
+    notice = parse_board_rows([board], course, [])
+    todo, _, _ = parse_notice_rows([{**board, "course_label": "Course A", "read_yn": "읽음"}], [course])
+    material = _target_row({"data_id": "file-1"}, course, {"board_item_id": "post-1", "title": "Post"}, {})
+    for row in (lecture[0], assignment[0], notice[0], todo["course-a"][0], material):
+        assert row["course"] == tagged
+
+
+def test_a_notice_label_shared_by_two_terms_fails_both_courses() -> None:
+    courses = [
+        {"course_id": "course-a", "label": "Same", "term": "2026/21"},
+        {"course_id": "course-b", "label": "Same", "term": "2026/20"},
+    ]
+    raw = {"number": "1", "course_label": "Same", "title": "Notice", "date": "2026-09-02", "read_yn": "읽음"}
+    rows, failures, _ = parse_notice_rows([raw], courses)
+    assert failures == {"course-a", "course-b"}
+    assert rows == {"course-a": [], "course-b": []}
+
+
+def test_a_course_listed_in_two_terms_is_a_discovery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def select(_page: object, _term: str) -> None:
+        pass
+
+    async def read() -> list[dict]:
+        return [{"course_id": "course-a", "label": "Course A"}]
+
+    monkeypatch.setattr(courses_module, "select_term", select)
+    with pytest.raises(CampusError) as error:
+        asyncio.run(courses_module.read_roster(object(), ["2026/21", "2026/20"], read))
+    assert error.value.code == "course-discovery-failed"
+    assert "2026/20" in error.value.message

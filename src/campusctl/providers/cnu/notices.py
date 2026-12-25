@@ -23,6 +23,7 @@ from campusctl.identity import notice_entity_id
 from campusctl.wait_clock import current_clock
 
 from .course_context import _TOPBAR_COURSE_JS, COURSE_MENU_TIMEOUT_MS, SECTION_RESPONSE_TIMEOUT_MS
+from .courses import term_field
 from .readiness import _route_matches, wait_page_ready
 
 _ORIGIN = "https://dcs-learning.cnu.ac.kr"
@@ -158,7 +159,7 @@ def parse_board_rows(
                 "entity_id": entity_id,
                 "native_id": native,
                 "legacy_key": f"{course['label']}_{date}_{number}",
-                "course": {"id": course["course_id"], "label": course["label"]},
+                "course": {"id": course["course_id"], "label": course["label"], **term_field(course)},
                 "kind": "notice",
                 "title": title,
                 "date": date,
@@ -274,7 +275,7 @@ def parse_notice_rows(  # noqa: C901
         item = {
             "entity_id": entity_id,
             "legacy_key": f"{label.strip()}_{date}_{number}",
-            "course": {"id": cid, "label": label},
+            "course": {"id": cid, "label": label, **term_field(course)},
             "kind": "notice",
             "title": title,
             "date": date,

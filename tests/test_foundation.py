@@ -1121,3 +1121,22 @@ def test_session_lock_is_released_when_operation_fails(tmp_path: Path) -> None:
         check=False,
     )
     assert contender.returncode == 0, contender.stderr
+
+
+@pytest.mark.parametrize(
+    "settings", [{}, {"sync": {}}, {"sync": {"terms": []}}, {"sync": {"terms": ["2026/21", "2026/20"]}}]
+)
+def test_config_accepts_a_term_list(tmp_path: Path, settings: dict) -> None:
+    from campusctl.config import validate_config
+
+    assert validate_config(settings, path=tmp_path / "config.toml") == settings
+
+
+@pytest.mark.parametrize("terms", ["2026/20", [202620], ["2026-2"], ["2026/2"], ["2026/20\n"], ["2026/20", "2026/20"]])
+def test_config_rejects_invalid_term_lists(tmp_path: Path, terms: object) -> None:
+    from campusctl.config import ConfigError, validate_config
+
+    with pytest.raises(ConfigError) as error:
+        validate_config({"sync": {"terms": terms}}, path=tmp_path / "config.toml")
+    assert error.value.code == "config-invalid"
+    assert "sync.terms" in error.value.message

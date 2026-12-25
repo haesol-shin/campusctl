@@ -1842,12 +1842,12 @@ def test_room_failure_on_retry_keeps_open_count_but_reports_attempt_zero(
     enter_room = player._enter_course_room
     visits = 0
 
-    async def fail_second_room(page: Any, course_id: str) -> None:
+    async def fail_second_room(page: Any, course_id: str, term: str | None = None) -> None:
         nonlocal visits
         visits += 1
         if visits == 2:
             raise player.CampusError("browser-timeout", "Synthetic room timeout.")
-        await enter_room(page, course_id)
+        await enter_room(page, course_id, term)
 
     monkeypatch.setattr(player, "_enter_course_room", fail_second_room)
     exit_code = cli.main(["lectures", "play", FIRST_ID, SECOND_ID, "--json"])
@@ -1858,3 +1858,22 @@ def test_room_failure_on_retry_keeps_open_count_but_reports_attempt_zero(
     assert [item["attempts"] for item in response["result"]["items"]] == [1, 1]
     records = [json.loads(line.removeprefix(player_types.PLAY_DIAGNOSTIC_PREFIX)) for line in captured.err.splitlines()]
     assert [record["attempt"] for record in records] == [1, 0]
+
+
+def test_play_selects_the_rows_term_before_entering_the_course(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lecture = _lecture(FIRST_ID)
+    lecture["course"]["term"] = "2026/20"
+    page = FakePage(complete_after_play={"row-1": True})
+    _prepare(tmp_path, monkeypatch, page, lectures=[lecture])
+
+    async def select(_page: object, term: str) -> None:
+        page.calls.append(("term", term))
+
+    monkeypatch.setattr(player, "select_term", select)
+    exit_code, response = _invoke(capsys, [FIRST_ID])
+
+    assert exit_code == 0
+    assert response["result"]["items"][0]["outcome"] == "completed"
+    assert page.calls.index(("term", "2026/20")) < page.calls.index(("course", "course-a"))

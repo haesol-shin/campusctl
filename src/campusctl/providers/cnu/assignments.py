@@ -15,6 +15,7 @@ from campusctl.identity import assignment_entity_id
 from campusctl.wait_clock import current_clock
 
 from .course_context import _TOPBAR_COURSE_JS, SECTION_RESPONSE_TIMEOUT_MS
+from .courses import term_field
 from .readiness import _route_matches, wait_page_ready
 
 TASK_TABLE_SELECTOR = "#table_list tbody#tbody"
@@ -89,7 +90,7 @@ def parse_assignment_rows(raw_rows: list[dict[str, Any]], course: dict[str, Any]
             {
                 "entity_id": assignment_entity_id(course["course_id"], task_id),
                 "task_id": task_id,
-                "course": {"id": course["course_id"], "label": course["label"]},
+                "course": {"id": course["course_id"], "label": course["label"], **term_field(course)},
                 "kind": "assignment",
                 "title": str(row.get("title") or "").strip(),
                 "due_date": due.strip() or None if isinstance(due, str) else None,

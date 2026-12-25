@@ -28,7 +28,13 @@ from campusctl.providers.cnu.course_context import (
     _css_string,
     _wait_for_topbar_course_id,
 )
-from campusctl.providers.cnu.courses import COURSE_LINK_SELECTOR, EXTRACT_COURSES_JS, parse_courses
+from campusctl.providers.cnu.courses import (
+    COURSE_LINK_SELECTOR,
+    EXTRACT_COURSES_JS,
+    parse_courses,
+    read_roster,
+    select_term,
+)
 from campusctl.providers.cnu.login import MY_LECTURE_URL, ensure_logged_in
 from campusctl.providers.cnu.readiness import provider_origin, wait_page_ready
 from campusctl.providers.cnu.roster_diagnostics import (
@@ -100,8 +106,23 @@ class _Stage:
         )
 
 
-async def _roster(page: Any, root: Path, headless: bool, domain: str) -> list[dict[str, Any]]:
+async def _roster(page: Any, root: Path, headless: bool, domain: str, terms: list[str]) -> list[dict[str, Any]]:
     trace = start_roster_requests(page, headless=headless)
+
+    async def read() -> list[dict[str, Any]]:
+        trace.step = "evaluate"
+        with browser.profile_span("extract", domain=domain):
+            raw = await browser.bounded(
+                page.evaluate(EXTRACT_COURSES_JS), browser.PROTOCOL_TIMEOUT_SECONDS, "extracting course roster"
+            )
+        trace.step = "parse"
+        if not isinstance(raw, list) or not raw or any(not isinstance(item, dict) for item in raw):
+            raise ValueError("Roster was not completely rendered")
+        roster = parse_courses(raw)
+        if len(roster) != len(raw):
+            raise ValueError("Roster contains duplicate or unaddressable courses")
+        return roster
+
     try:
         try:
             with browser.profile_span("roster", domain=domain):
@@ -113,25 +134,16 @@ async def _roster(page: Any, root: Path, headless: bool, domain: str) -> list[di
                     )
                 trace.step = "wait"
                 await wait_page_ready(page, "roster", domain=domain)
-                trace.step = "evaluate"
-                with browser.profile_span("extract", domain=domain):
-                    raw = await browser.bounded(
-                        page.evaluate(EXTRACT_COURSES_JS), browser.PROTOCOL_TIMEOUT_SECONDS, "extracting course roster"
-                    )
-                trace.step = "parse"
-                if not isinstance(raw, list) or not raw or any(not isinstance(item, dict) for item in raw):
-                    raise ValueError("Roster was not completely rendered")
-                roster = parse_courses(raw)
-                if len(roster) != len(raw):
-                    raise ValueError("Roster contains duplicate or unaddressable courses")
-                return roster
+                return await read_roster(page, terms, read)
         except Exception as error:
             await capture_roster_failure(
                 page, operation=f"{domain}.sync", step=trace.step, elapsed_s=trace.elapsed_s, root=root
             )
+            # A term failure already names the term; its code alone would not.
+            term_failure = isinstance(error, CampusError) and error.code == "course-discovery-failed"
             raise CampusError(
                 "course-discovery-failed",
-                f"{domain} roster {trace.step}: {_error_detail(error)}",
+                f"{domain} roster {trace.step}: {error.message if term_failure else _error_detail(error)}",
                 "Retry the sync.",
                 "error",
             ) from None
@@ -161,6 +173,8 @@ async def _select_course(page: Any, course: dict[str, Any], ordinal: int, domain
         if committed_frame is frame and urlsplit(frame.url).path == "/std/lecture":
             commits += 1
 
+    if term := course.get("term"):
+        await select_term(page, term)
     page.on("request", on_request)
     page.on("framenavigated", on_navigate)
     try:
@@ -465,7 +479,9 @@ async def sync_all(  # noqa: C901
                 session_step = "roster discovery"
                 try:
                     with browser.profile_labels(page_kind="roster", domain=domains[0], course=None):
-                        roster = await _roster(page, root, headless, domains[0])
+                        roster = await _roster(
+                            page, root, headless, domains[0], config.get("sync", {}).get("terms", [])
+                        )
                 except CampusError as error:
                     if error.code == "course-discovery-failed":
                         discovery_failed = True

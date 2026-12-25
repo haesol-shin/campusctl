@@ -236,8 +236,9 @@ def brief() -> BriefFixture:
 
 
 async def _capture(monkeypatch: pytest.MonkeyPatch, page: Page, selected: dict[str, Any] = SELECTED) -> Any:
-    async def enter(_: Any, __: Any, course_id: str, section: str) -> None:
+    async def enter(_: Any, __: Any, course_id: str, section: str, *, term: str | None = None) -> None:
         assert (course_id, section) == ("course-a", "task")
+        assert term == selected["course"].get("term")
         page.actions.append("course-a:task")
         page.url = "https://dcs-learning.cnu.ac.kr/std/lecture"
 
@@ -381,3 +382,9 @@ def test_assignment_detail_extracts_media_omission_references(
     assert len(media_refs) == 1
     assert media_refs[0].label == "Sample video"
     assert media_refs[0].source_url == "https://dcs-learning.cnu.ac.kr/lecture.mp4"
+
+
+def test_selected_assignment_enters_through_the_rows_term(monkeypatch: pytest.MonkeyPatch, brief: BriefFixture) -> None:
+    selected = {**SELECTED, "course": {**SELECTED["course"], "term": "2026/20"}}
+    snapshot = asyncio.run(_capture(monkeypatch, Page(brief, "TB_L_REPORT101"), selected))
+    assert snapshot.provider_native_id == SELECTED["task_id"]
