@@ -86,6 +86,7 @@ def _fake_network(
     parent_missing: bool = False,
     modal_matches: int = 1,
     inline_matches: int = 1,
+    row: dict[str, Any] | None = None,
 ) -> list[str]:
     calls: list[str] = []
 
@@ -133,18 +134,19 @@ def _fake_network(
     async def step(action: Any, description: str) -> Any:
         return await action
 
-    async def prepare(*args: Any) -> None:
-        calls.append("enter-course")
+    async def prepare(*args: Any, term: str | None = None) -> None:
+        calls.append("enter-course" if term is None else f"enter-course:{term}")
 
     async def open_section(*args: Any) -> None:
         calls.append("open-section")
 
     async def enumerate_rows(*args: Any) -> list[dict[str, Any]]:
         calls.append("enumerate")
+        current = row or ROW
         return (
-            [{**ROW, "archive_entry": {"board_item_id": "moved", "title": "Course archive"}}]
+            [{**current, "archive_entry": {"board_item_id": "moved", "title": "Course archive"}}]
             if parent_missing
-            else [ROW]
+            else [current]
         )
 
     async def state(*args: Any) -> dict[str, Any]:
@@ -472,3 +474,19 @@ def test_configured_adoption_receipt_and_override(
     code, raw = _cli(["materials", "download", ID, "--json"], capsys)
     assert code == 0 and json.loads(raw)["result"]["material"]["outcome"] == "saved"
     assert (course / "new" / "example.pdf").read_bytes() == BYTES and calls.count("fetch") == 1
+
+
+def test_download_enters_the_course_through_the_rows_term(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = {**ROW, "course": {**ROW["course"], "term": "2026/20"}}
+    _catalog(tmp_path)
+    path = tmp_path / "catalog" / "materials.json"
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**catalog, "materials": [row]}), encoding="utf-8")
+    monkeypatch.setenv("CAMPUSCTL_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("campusctl.config.load_config", lambda: {})
+    calls = _fake_network(monkeypatch, tmp_path, row=row)
+    code, raw = _cli(["materials", "download", ID, "--json"], capsys)
+    assert code == 0, raw
+    assert "enter-course:2026/20" in calls

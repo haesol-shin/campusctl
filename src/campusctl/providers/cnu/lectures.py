@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from .courses import term_field
+
 LEARNING_ROW_SELECTOR = ".learningRow"
 EXTRACT_LEARNING_ROWS_JS = r"""() => {
     const rows = [];
@@ -140,7 +142,7 @@ def parse_learning_rows(raw: list[dict], course: dict) -> list[dict]:
         lectures.append(
             {
                 "entity_id": f"cnu_lecture:{course_id}:{row_id}",
-                "course": {"id": course_id, "label": course_label},
+                "course": {"id": course_id, "label": course_label, **term_field(course)},
                 "kind": "lecture",
                 "title": _text(row.get("title")) or "강의영상",
                 "week": _nullable_text(row.get("weekno")),

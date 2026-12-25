@@ -16,6 +16,8 @@ Assignment sync enters each course before arming the task-list response wait aro
 
 Human output is the default on a terminal; `--json` opts into the versioned JSON envelope. `CAMPUSCTL_OUTPUT=human` or `json` controls redirected output unless `--json` is supplied. The [general CLI contract](cli.md) describes output precedence and the shared envelope.
 
+A row read through `[sync] terms` has `course.term` (`"YYYY/NN"`), and `fetch` selects that term before opening the course; see the [CLI contract](cli.md).
+
 ## Selected detail fetch
 
 `fetch` accepts one or more explicit full entity IDs from the cached `assignments list`, deduplicated in first-seen order. List numbers, globs, a whole course and `--course` are not selections. A missing catalog or any unknown ID fails before browser startup. One distinct ID returns `result.source_package`. More than one returns `result.items` with `completed`, `partial`, `failed` or `not-started` outcomes; only the first two carry `source_package`, and `partial` and `failed` carry `reason_code`. Fetch opens each selected course and assignment through the ordinary UI, verifies their identities, and packages readable text; it does not submit work or change submission state. One session authenticates once and continues after an item failure. A session failure stops the queue. There is no retry. Local headed and headless Chromium support assignment fetch; CDP headless returns `headless-unavailable` before startup. It holds the non-blocking session lock. `--out DIR` chooses a **nonexistent package directory** for one ID, not a parent folder; more than one distinct ID with `--out` is a `usage-error`, and an existing destination fails with `output-path-conflict`.

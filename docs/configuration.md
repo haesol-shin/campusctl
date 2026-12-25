@@ -55,6 +55,15 @@ provider = "keyring" # or "command"
 default_speed = 1.0
 ```
 
+Sync reads the LMS default term unless you list the terms to collect:
+
+```toml
+[sync]
+terms = ["2026/21", "2026/20"]
+```
+
+Each value is the LMS term value in `YYYY/NN` form; duplicates and other shapes are `config-invalid`. A missing or empty list keeps the default: sync shows only the LMS default term and never switches terms. With a list, sync and `--course` discovery read every listed term and join the courses. If the roster of any listed term cannot be read (including a term the LMS does not offer or one with no courses), the whole sync fails as `course-discovery-failed`, names the term and keeps the previous records. Fetch, download and play use the term stored with each catalog row, even after you remove it from the list. `{semester}` in the material path stays one global value for courses of every term.
+
 Material downloads can use a per-course destination. Each user chooses their own path template:
 
 ```toml

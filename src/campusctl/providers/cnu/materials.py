@@ -25,6 +25,7 @@ from campusctl.identity import material_entity_id
 from campusctl.wait_clock import current_clock
 
 from .course_context import _TOPBAR_COURSE_JS, SECTION_RESPONSE_TIMEOUT_MS
+from .courses import term_field
 from .readiness import wait_page_ready
 
 _MODAL = '#file_download.show, #file_download[style*="display: block"]'
@@ -184,7 +185,7 @@ def _target_row(
     )
     return {
         "entity_id": material_entity_id(str(course["course_id"]), file_id),
-        "course": {"id": course["course_id"], "label": course["label"]},
+        "course": {"id": course["course_id"], "label": course["label"], **term_field(course)},
         "archive_entry": {"board_item_id": post["board_item_id"], "title": post["title"]},
         "file_id": file_id,
         "display_name": display_name,

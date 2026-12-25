@@ -14,7 +14,7 @@ from campusctl.envelope import CampusError
 from campusctl.wait_clock import current_clock
 
 from . import player_preview
-from .courses import COURSE_LINK_SELECTOR
+from .courses import COURSE_LINK_SELECTOR, select_term
 from .lectures import LEARNING_ROW_SELECTOR, progress_is_full
 from .login import MY_LECTURE_URL, ensure_logged_in
 from .media import MEDIA_HANDLERS
@@ -155,12 +155,14 @@ async def _read_row(page: Any, row_id: str, timeout: float = PROTOCOL_TIMEOUT_SE
     return value if isinstance(value, dict) else None
 
 
-async def _enter_course_room(page: Any, course_id: str) -> None:
+async def _enter_course_room(page: Any, course_id: str, term: str | None = None) -> None:
     await bounded(
         page.wait_for_selector(COURSE_LINK_SELECTOR, state="attached", timeout=7000),
         PROTOCOL_TIMEOUT_SECONDS,
         "waiting for CNU course links",
     )
+    if term:
+        await select_term(page, term)
     course_selector = f'[data-act="moveLecture"][data-courseid={_css_string(course_id)}]'
     await bounded(page.click(course_selector, timeout=7000), PROTOCOL_TIMEOUT_SECONDS, "entering the CNU course")
     await bounded(
@@ -460,7 +462,7 @@ async def play_lectures(  # noqa: C901 - ordered LMS step sequence
                     await ensure_logged_in(
                         page, config, target_url=MY_LECTURE_URL, expected_selector=COURSE_LINK_SELECTOR
                     )
-                await _enter_course_room(page, course_id)
+                await _enter_course_room(page, course_id, lecture.get("course", {}).get("term"))
                 diagnostic.stage = "row"
                 row = await _read_row(page, row_id)
                 if row is None or row.get("moduletype") != "LV":

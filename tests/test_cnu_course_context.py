@@ -11,7 +11,7 @@ import pytest
 from campusctl.browser import profile_context
 from campusctl.envelope import CampusError
 from campusctl.profiling import SpanRecorder
-from campusctl.providers.cnu import course_context, readiness
+from campusctl.providers.cnu import course_context, courses, readiness
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "lms_sources" / "course_navigation.json"
 
@@ -183,3 +183,22 @@ def test_route_change_after_unrendered_identity_stays_a_readiness_failure(
     assert diagnostic["check"] == "page-readiness"
     assert diagnostic["page_kind"] == "course-entry"
     assert diagnostic["states"] == {"route_match": False}
+
+
+def test_course_section_selects_the_term_before_the_course_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = FakePage(
+        expected_row='[data-act="moveLecture"][data-courseid="course-a"]',
+        section_link='a[href="/std/task"]',
+        course_id="course-a",
+    )
+
+    async def select(_page: object, term: str) -> None:
+        page.events.append(f"term:{term}")
+
+    async def ready(*_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(courses, "select_term", select)
+    monkeypatch.setattr(readiness, "wait_page_ready", ready)
+    asyncio.run(course_context.prepare_course_section(page, {}, "course-a", "task", term="2026/20"))
+    assert page.events == ["term:2026/20", "click_course_row"]

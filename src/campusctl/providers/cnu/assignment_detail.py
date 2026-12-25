@@ -202,7 +202,7 @@ async def capture_assignment_detail(page: Any, config: dict[str, Any], selected_
     )
     try:
         await wait_page_ready(page, "roster", domain="assignments")
-        await prepare_course_section(page, config, course_id, "task")
+        await prepare_course_section(page, config, course_id, "task", term=course.get("term"))
         await open_course_section(page, "task")
     except ValueError:
         raise _wrong_task() from None

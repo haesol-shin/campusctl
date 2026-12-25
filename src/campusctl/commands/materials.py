@@ -288,7 +288,8 @@ async def _download(
         await ensure_logged_in(page, config, target_url=MY_LECTURE_URL, expected_selector=COURSE_LINK_SELECTOR)
         await settle_sso_popups(session, domain="materials")
         await _step(page.goto(MY_LECTURE_URL), "opening course roster")
-        await _step(prepare_course_section(page, config, course_id, "archive"), "selecting archive course")
+        entry = prepare_course_section(page, config, course_id, "archive", term=row["course"].get("term"))
+        await _step(entry, "selecting archive course")
         await _archive_navigation(page, lambda: open_course_section(page, "archive"))
         course = {"course_id": course_id, "label": row["course"]["label"]}
         current = await enumerate_archive(page, course)

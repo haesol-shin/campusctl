@@ -16,10 +16,12 @@ from typing import Any
 import pytest
 from config_patch import patch_load_config
 
+from campusctl import browser
 from campusctl.catalog import catalog_path, read_catalog, write_catalog
 from campusctl.domain_catalog import domain_catalog_path, read_domain_catalog, write_domain_catalog
 from campusctl.profiling import SpanRecorder
 from campusctl.providers.cnu import assignments, login, materials, notices, sync_all
+from campusctl.providers.cnu import courses as courses_module
 from campusctl.providers.cnu.sync import sync_lectures
 from campusctl.sync import run_sync
 
@@ -67,6 +69,41 @@ for (const a of document.querySelectorAll('[data-act="moveLecture"]')) a.addEven
 </script>"""
 
 
+TERM_OF = {cid: "2026/21" if n <= 4 else "2026/20" for n, cid in enumerate(IDS, 1)}
+TERMS = ["2026/21", "2026/20"]
+
+
+def _term_roster(mode: str) -> str:
+    """A roster that shows one term at a time and redraws in place, like the live page."""
+    courses = json.dumps([[cid, f"Fixture Course {n}", TERM_OF[cid]] for n, cid in enumerate(IDS, 1)])
+    menu = "".join(f'<a data-act="selectYearTerm" data-val="{term}" style="display:none">{term}</a>' for term in TERMS)
+    return f"""<span id="currentYearTerm">2026/21</span>{menu}<div id="roster"></div><script>
+const courses = {courses}, mode = '{mode}', box = document.getElementById('roster');
+function link([id, label, term]) {{
+ const a = document.createElement('a'); a.textContent = label; a.href = '/std/lecture';
+ const [year, code] = term.split('/');
+ Object.assign(a.dataset, {{act:'moveLecture', courseid:id, coursenm:label, classno:'01', termyear:year, termcd:code}});
+ a.addEventListener('click', e => {{ e.preventDefault();
+  fetch('/api/v1/course/addSessionCourseInfo', {{method:'POST', body:JSON.stringify({{course_id:id}})}}).then(() => {{
+   sessionStorage.selected=id; location.href='/std/lecture'; }}); }});
+ return a;
+}}
+const draw = list => box.replaceChildren(...list.map(link));
+const of = term => courses.filter(course => course[2] === term);
+draw(of('2026/21'));
+for (const item of document.querySelectorAll('[data-act="selectYearTerm"]')) item.addEventListener('click', () => {{
+ const term = item.dataset.val;
+ document.getElementById('currentYearTerm').textContent = term;
+ fetch('/api/v1/course/getStdMyCourseList', {{method:'POST', body:JSON.stringify({{term}})}}).then(response => {{
+  if (!response.ok || mode === 'stale') return;
+  if (mode === 'partial') {{ draw(of(term).slice(0, 1)); setTimeout(() => draw(of(term)), 200); }}
+  else if (mode === 'empty') {{ draw([]); setTimeout(() => draw(of(term)), 200); }}
+  else draw(of(term));
+ }});
+}});
+</script>"""
+
+
 def _menu() -> str:
     return '<nav><a href="/std/course">Lectures</a><a href="/std/task">Tasks</a><a href="/std/notice">Notices</a><a href="/std/archive">Archive</a></nav>'
 
@@ -87,9 +124,10 @@ def _document(
     third_party: tuple[str, str, str] | None = None,
     external_probe: tuple[str, str, str] | None = None,
     background_request: bool = False,
+    term_mode: str | None = None,
 ) -> str:
     if path == "/std/myLecture":
-        body = _roster()
+        body = _roster() if term_mode is None else _term_roster(term_mode)
         if external_probe is not None:
             probe_origin, method, kind = external_probe
             if kind == "xhr":
@@ -223,6 +261,9 @@ class FixtureServer(ThreadingHTTPServer):
         self.background_request = False
         self.background_started = threading.Event()
         self.background_release = threading.Event()
+        self.term_mode: str | None = None
+        self.term_requests: list[str] = []
+        self.term_failures: set[int] = set()
         super().__init__(("127.0.0.1", 0), FixtureHandler)
 
 
@@ -285,6 +326,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     third_party=self.server.third_party,
                     external_probe=self.server.external_probe,
                     background_request=self.server.background_request,
+                    term_mode=self.server.term_mode,
                 )
             )
         elif self.command == "GET" and path == "/fixture.js":
@@ -305,6 +347,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
             )
         elif self.command == "GET" and path == "/assets/fonts/fixture.woff2":
             self._respond("wOF2synthetic-font", content_type="font/woff2")
+        elif path == "/api/v1/course/getStdMyCourseList":
+            self.server.term_requests.append(json.loads(payload)["term"])
+            failed = len(self.server.term_requests) in self.server.term_failures
+            self._respond({"body": {}}, status=500 if failed else 200)
         elif path == "/api/v1/course/addSessionCourseInfo":
             self._respond("Selection receipt is intentionally not JSON.", content_type="text/plain")
         elif path == "/api/v1/board/notice/list/top":
@@ -1442,3 +1488,149 @@ def test_catalogs_are_published_only_after_browser_session_closes(
     assert read_domain_catalog("assignments", domain_catalog_path("assignments", tmp_path))["assignments"] == [
         _expected_row("assignments", IDS[0], 1)
     ]
+
+
+def _term_config(monkeypatch: pytest.MonkeyPatch, server: FixtureServer, mode: str = "ok") -> dict[str, Any]:
+    server.term_mode = mode
+    return {**_install_fixture(monkeypatch, server), "sync": {"terms": TERMS}}
+
+
+def _sync(config: dict[str, Any], root: Path, domains: tuple[str, ...]) -> tuple[dict[str, Any], list[Any]]:
+    result, errors = run_sync(config, root, domains, None, collector=sync_all.sync_all, headless=True)
+    return result, [] if errors is None else errors if isinstance(errors, list) else [errors]
+
+
+def _write_old(root: Path, domain: str, course: dict[str, Any], row: dict[str, Any]) -> None:
+    record = {
+        "schema_version": 1,
+        "generated_at": "2026-08-01T00:00:00Z",
+        "enrollment_state": "known",
+        "courses": [course],
+        "failed_courses": [],
+        domain: [row],
+    }
+    if domain == "lectures":
+        write_catalog(record, catalog_path(root))
+    else:
+        write_domain_catalog(domain, record, domain_catalog_path(domain, root))
+
+
+def test_listed_terms_are_joined_and_every_row_carries_its_term(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server)
+        result, errors = _sync(config, tmp_path, DOMAINS)
+        assert errors == [], (errors, server.requests, result)
+        courses = [{**course, "term": TERM_OF[course["course_id"]]} for course in COURSES]
+        for domain, catalog in _catalogs(tmp_path).items():
+            assert catalog["courses"] == courses
+            assert [row["course"] for row in catalog[domain]] == [
+                {"id": cid, "label": f"Fixture Course {n}", "term": TERM_OF[cid]} for n, cid in enumerate(IDS, 1)
+            ]
+        # The roster read, then each non-default course after its return to the roster.
+        assert server.term_requests == ["2026/20"] * 4
+
+
+def test_term_is_selected_for_the_first_course_without_a_notice_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server)
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert errors == []
+        assert server.term_requests == ["2026/20", "2026/21", "2026/20", "2026/20", "2026/20"]
+
+
+def test_without_a_term_list_no_term_is_clicked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with fixture_server() as server:
+        server.term_mode = "ok"
+        config = _install_fixture(monkeypatch, server)
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert errors == []
+        catalog = read_catalog(catalog_path(tmp_path))
+        assert catalog["courses"] == COURSES[:4]
+        assert [row["course"] for row in catalog["lectures"]] == [
+            {"id": cid, "label": f"Fixture Course {n}"} for n, cid in enumerate(IDS[:4], 1)
+        ]
+        assert server.term_requests == []
+
+
+@pytest.mark.parametrize("mode", ["partial", "empty"])
+def test_a_redrawing_roster_is_not_accepted_early(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server, mode)
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert errors == []
+        assert [course["course_id"] for course in read_catalog(catalog_path(tmp_path))["courses"]] == list(IDS)
+
+
+@pytest.mark.parametrize(
+    ("mode", "failures", "terms", "failed_term"),
+    [
+        ("stale", set(), TERMS, "2026/20"),
+        ("ok", {1}, TERMS, "2026/20"),
+        ("ok", set(), ["2026/21", "2025/10"], "2025/10"),
+    ],
+)
+def test_an_unreadable_term_fails_the_sync_and_keeps_previous_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    failures: set[int],
+    terms: list[str],
+    failed_term: str,
+) -> None:
+    monkeypatch.setattr(courses_module, "COURSE_MENU_TIMEOUT_MS", 2000)
+    old_course = {**COURSES[4], "term": "2026/20"}
+    old_row = _expected_row("lectures", IDS[4], 5)
+    _write_old(tmp_path, "lectures", old_course, old_row)
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server, mode)
+        config["sync"] = {"terms": terms}
+        server.term_failures = failures
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert [error.code for error in errors] == ["course-discovery-failed"]
+        assert failed_term in errors[0].message
+        catalog = read_catalog(catalog_path(tmp_path))
+        assert catalog["enrollment_state"] == "unknown"
+        assert catalog["courses"] == [old_course]
+        assert catalog["lectures"] == [old_row]
+        assert not any(path == "/api/v1/course/addSessionCourseInfo" for _, path, _ in server.requests)
+
+
+def test_one_failed_term_selection_fails_only_that_course(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server)
+        server.term_failures = {4}  # roster, course 1, course 5, then course 6
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert len(errors) == 1
+        catalog = read_catalog(catalog_path(tmp_path))
+        assert [entry["course_id"] for entry in catalog["failed_courses"]] == [IDS[5]]
+        assert [row["course"]["id"] for row in catalog["lectures"]] == [cid for cid in IDS if cid != IDS[5]]
+
+
+def test_a_departed_course_returns_through_a_listed_term(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    departed = {**COURSES[4], "term": "2026/20", "left_roster_at": "2026-12-20"}
+    _write_old(tmp_path, "notices", departed, _expected_row("notices", IDS[4], 5))
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server)
+        _, errors = _sync(config, tmp_path, ("notices",))
+        assert errors == []
+        catalog = read_domain_catalog("notices", domain_catalog_path("notices", tmp_path))
+        assert catalog["courses"][4] == {**COURSES[4], "term": "2026/20"}
+        assert catalog["failed_courses"] == []
+
+
+def test_course_discovery_reads_every_listed_term(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with fixture_server() as server:
+        config = _term_config(monkeypatch, server)
+
+        async def discover() -> list[dict[str, Any]]:
+            async with browser.open_session(
+                config, data_dir=tmp_path, headless=True, operation="lectures.sync"
+            ) as session:
+                return await courses_module.discover_courses(session.page, config)
+
+        found = asyncio.run(discover())
+        assert [(course["course_id"], course["term"]) for course in found] == list(TERM_OF.items())

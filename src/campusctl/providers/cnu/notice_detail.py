@@ -15,6 +15,7 @@ from campusctl.source_resources import DetailSnapshot, ResourceReference
 from campusctl.wait_clock import current_clock
 
 from .course_context import COURSE_MENU_TIMEOUT_MS, SECTION_RESPONSE_TIMEOUT_MS, _css_string
+from .courses import select_term
 from .login import MY_LECTURE_URL
 from .notices import _board_item, merge_board_lists, parse_board_rows
 from .readiness import wait_page_ready
@@ -329,6 +330,8 @@ async def capture_notice_detail(page: Any, selected_row: dict[str, Any]) -> Deta
         )
         try:
             await wait_page_ready(page, "roster", domain="notices")
+            if term := course.get("term"):
+                await select_term(page, term)
             await bounded(
                 page.click(f'[data-act="moveLecture"][data-courseid={_css_string(course_id)}]'),
                 PROTOCOL_TIMEOUT_SECONDS,

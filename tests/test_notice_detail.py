@@ -13,6 +13,7 @@ import pytest
 from campusctl.attachment_policy import OfficialAttachmentTarget
 from campusctl.envelope import CampusError
 from campusctl.identity import notice_entity_id
+from campusctl.providers.cnu import notice_detail
 from campusctl.providers.cnu.attachment_transfer import PACKAGE_PROVENANCE, fetch_official_attachment
 from campusctl.providers.cnu.notice_detail import capture_notice_detail
 from campusctl.providers.cnu.readiness import _TOPBAR_COURSE_JS
@@ -569,3 +570,16 @@ def test_notice_attachment_with_unverified_url_remains_omitted(tmp_path: Path, m
         "provider_native_id": "TB_L_FILE999",
     }
     assert "/unverified/file" not in str(pkg)
+
+
+def test_selected_notice_selects_the_rows_term_before_the_course(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = fixture_page()
+
+    async def select(_page: object, term: str) -> None:
+        page.actions.append(f"term:{term}")
+
+    monkeypatch.setattr(notice_detail, "select_term", select)
+    row = selected()
+    row["course"] = {**row["course"], "term": "2026/20"}
+    asyncio.run(capture_notice_detail(page, row))
+    assert page.actions[:3] == ["roster", "term:2026/20", '[data-act="moveLecture"][data-courseid="course-example"]']
