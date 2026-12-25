@@ -51,7 +51,7 @@ def _timed(phase: str, wait_kind: str, page_kind: str, recorder: Any = None, lab
 
 
 def _is_login_url(url: str) -> bool:
-    return "apiCnuAuthLogin" in url or "/user/login" in url
+    return "apiCnuLmsLogin" in url or "apiCnuAuthLogin" in url or "/user/login" in url
 
 
 def _unavailable() -> CampusError:
