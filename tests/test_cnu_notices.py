@@ -504,6 +504,62 @@ def test_top_board_row_and_same_day_date_precision_are_verified(monkeypatch: pyt
         collect_board(page, monkeypatch)
 
 
+def pinned_board(ordinary_changes: dict[str, Any] | None = None, **top_changes: Any) -> FakePage:
+    """One notice in both lists: the top list numbers it on its own and omits the time."""
+    page = FakePage()
+    item = response_item(row("3", native_board_id(100), date="2026-09-01 14:49"), "course-a")
+    top = {**item, "row_idx": 1, "insert_dt_addtime": None, **top_changes}
+    page.response_overrides["course-a", "/api/v1/board/notice/list/top"] = {
+        "header": {"code": 200},
+        "body": {"list": [top]},
+    }
+    page.response_overrides["course-a", "/api/v1/board/notice/list"] = {
+        "header": {"code": 200},
+        "body": {"total": 1, "list": [{**item, **(ordinary_changes or {})}]},
+    }
+    page.rendered_ids = [native_board_id(100), native_board_id(100)]
+    return page
+
+
+@pytest.mark.parametrize("ordinary_time", ["2026-09-01 14:49", None])
+def test_pinned_notice_takes_ordinary_number_and_timed_date(
+    monkeypatch: pytest.MonkeyPatch, ordinary_time: str | None
+) -> None:
+    top_time = None if ordinary_time else "2026-09-01 14:49"
+    page = pinned_board({"insert_dt_addtime": ordinary_time}, insert_dt_addtime=top_time)
+    rows = collect_board(page, monkeypatch)
+    assert [item["legacy_key"] for item in rows] == ["Example Course_2026-09-01 14:49_3"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"boarditem_title": "Other notice"},
+        {"writeruser_name": "Other Author"},
+        {"boarditem_viewcnt": 43},
+        {"file_yn": 1},
+        {"insert_dt": "2026-09-02"},
+    ],
+)
+def test_pinned_notice_with_conflicting_entries_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError, match="conflicting duplicate"):
+        collect_board(pinned_board(**change), monkeypatch)
+
+
+@pytest.mark.parametrize("path", ["/api/v1/board/notice/list/top", "/api/v1/board/notice/list"])
+def test_item_repeated_within_one_board_list_fails_closed(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    page = pinned_board()
+    body = page.response_overrides["course-a", path]["body"]
+    body["list"] *= 2
+    if "total" in body:
+        body["total"] = 2
+    page.rendered_ids = [native_board_id(100)] * 3
+    with pytest.raises(ValueError, match="repeats an item"):
+        collect_board(page, monkeypatch)
+
+
 def test_top_only_board_item_and_rendered_multiplicity(monkeypatch: pytest.MonkeyPatch) -> None:
     page = FakePage()
     item = response_item(page.boards["course-a"][0], "course-a")

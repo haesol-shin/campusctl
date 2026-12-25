@@ -16,7 +16,7 @@ from campusctl.wait_clock import current_clock
 
 from .course_context import COURSE_MENU_TIMEOUT_MS, SECTION_RESPONSE_TIMEOUT_MS, _css_string
 from .login import MY_LECTURE_URL
-from .notices import _board_item, parse_board_rows
+from .notices import _board_item, merge_board_lists, parse_board_rows
 from .readiness import wait_page_ready
 
 _ORIGIN = "https://dcs-learning.cnu.ac.kr"
@@ -343,18 +343,17 @@ async def capture_notice_detail(page: Any, selected_row: dict[str, Any]) -> Deta
             "waiting for notice menu",
         )
         await bounded(page.click('a[href="/std/notice"]'), PROTOCOL_TIMEOUT_SECONDS, "opening notice board")
-        rows = [
-            *_items(await response_payload(_LIST_PATHS[0], "/std/notice")),
-            *_items(await response_payload(_LIST_PATHS[1], "/std/notice")),
-        ]
-        board: list[dict[str, Any]] = []
-        for item in rows:
-            try:
-                parsed = _board_item(item, course_id)
-            except ValueError as exc:
-                raise _failed("Notice board item metadata invalid.") from exc
-            if parsed is not None:
-                board.append(parsed)
+        lists = [_items(await response_payload(path, "/std/notice")) for path in _LIST_PATHS]
+        try:
+            top_rows, list_rows = (
+                [row for item in items if (row := _board_item(item, course_id)) is not None] for items in lists
+            )
+        except ValueError as exc:
+            raise _failed("Notice board item metadata invalid.") from exc
+        try:
+            board = merge_board_lists(top_rows, list_rows)
+        except ValueError as exc:
+            raise _failed("Notice board lists conflict.") from exc
         candidates = [
             raw
             for raw in board
@@ -382,7 +381,7 @@ async def capture_notice_detail(page: Any, selected_row: dict[str, Any]) -> Deta
         except ValueError:
             raise _failed("Selected notice board identity changed.") from None
         board_url = page.url
-        expected = Counter(item["native_id"] for item in board)
+        expected = Counter(item["native_id"] for item in (*top_rows, *list_rows))
 
         async def matching_board() -> list[dict[str, Any]]:
             while True:
@@ -408,8 +407,9 @@ async def capture_notice_detail(page: Any, selected_row: dict[str, Any]) -> Deta
             for href in row["links"]
             if isinstance(href, str) and _native_from_href(href, board_url) == native
         ]
-        if len(links) != 1:
-            raise _failed("Selected notice board link is missing or ambiguous.")
+        # Every link carries the selected native ID, so a pinned notice's two rows are one target.
+        if not links:
+            raise _failed("Selected notice board link is missing.")
         selector = f"tbody#table-body a[href={_css_string(links[0])}]"
         await bounded(page.click(selector), PROTOCOL_TIMEOUT_SECONDS, "opening selected notice")
         with profile_span("page-readiness", wait_kind="readiness", domain="notices", page_kind="notice-detail"):
