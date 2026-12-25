@@ -74,7 +74,11 @@ class FakePage:
         row_insert_dt: str = "2026-09-01",
         board_number: int = 7,
         duplicate_title_day: bool = False,
+        pinned: bool = False,
     ) -> None:
+        self.pinned = pinned
+        if pinned:
+            fixture.links.insert(0, fixture.links[0])
         self.fixture = fixture
         self.wrong_info = wrong_info
         self.wrong_course = wrong_course
@@ -141,7 +145,8 @@ class FakePage:
             self._navigate(ORIGIN + "/std/lecture")
         elif selector == 'a[href="/std/notice"]':
             self._navigate(ORIGIN + "/std/notice")
-            self._respond("/api/v1/board/notice/list/top", {"list": []})
+            top = [self._row(1, NATIVE, addtime="", insert_dt=self.row_insert_dt)] if self.pinned else []
+            self._respond("/api/v1/board/notice/list/top", {"list": top})
             self._respond(
                 "/api/v1/board/notice/list",
                 {
@@ -226,6 +231,7 @@ def fixture_page(
     insert_dt: str = "2026-09-01",
     board_number: int = 7,
     duplicate_title_day: bool = False,
+    pinned: bool = False,
 ) -> FakePage:
     fixture = Fixture()
     fixture.feed(FIXTURE.read_text(encoding="utf-8"))
@@ -242,6 +248,7 @@ def fixture_page(
         row_insert_dt=insert_dt,
         board_number=board_number,
         duplicate_title_day=duplicate_title_day,
+        pinned=pinned,
     )
 
 
@@ -425,6 +432,21 @@ def test_duplicate_title_day_without_native_identity_rejected_before_click() -> 
     page = fixture_page(duplicate_title_day=True)
     with pytest.raises(CampusError) as failure:
         asyncio.run(capture_notice_detail(page, selected(6, native_id=None)))
+    assert failure.value.code == "entity-unknown"
+    assert not any(action.startswith("tbody#table-body a[") for action in page.actions)
+
+
+@pytest.mark.parametrize("native_id", [NATIVE, None])
+def test_pinned_notice_rendered_twice_is_fetched(native_id: str | None) -> None:
+    page = fixture_page(pinned=True, board_number=3)
+    snapshot = asyncio.run(capture_notice_detail(page, selected(3, native_id=native_id)))
+    assert snapshot.source_url == ORIGIN + "/std/noticeDetail?no=TB_L_BOARDITEM7001&curPage=1"
+
+
+def test_pinned_notice_does_not_hide_a_second_notice_with_same_title_day() -> None:
+    page = fixture_page(pinned=True, board_number=3, duplicate_title_day=True)
+    with pytest.raises(CampusError) as failure:
+        asyncio.run(capture_notice_detail(page, selected(3, native_id=None)))
     assert failure.value.code == "entity-unknown"
     assert not any(action.startswith("tbody#table-body a[") for action in page.actions)
 

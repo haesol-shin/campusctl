@@ -661,6 +661,30 @@ def _board_item(item: dict[str, Any], course_id: str) -> dict[str, Any] | None:
     }
 
 
+def merge_board_lists(top: list[dict[str, Any]], ordinary: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join the pinned and ordinary lists; a pinned notice is one row listed in both.
+
+    Each list numbers its own positions and the pinned one may omit the time, so the
+    ordinary entry supplies the number and, when it has one, the timed date.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for rows in (top, ordinary):
+        by_id = {row["native_id"]: row for row in rows}
+        if len(by_id) != len(rows):
+            raise ValueError("Board list repeats an item")
+        for native_id, row in by_id.items():
+            pinned = merged.get(native_id)
+            if pinned is not None:
+                if pinned["date"][:10] != row["date"][:10] or any(
+                    pinned[key] != value for key, value in row.items() if key not in ("date", "number")
+                ):
+                    raise ValueError("Board item has conflicting duplicate entries")
+                if len(pinned["date"]) > len(row["date"]):
+                    row = {**row, "date": pinned["date"]}
+            merged[native_id] = row
+    return list(merged.values())
+
+
 class _NoticeCapture:
     """Keep the board's request identities and document boundary from before navigation."""
 
@@ -777,29 +801,13 @@ class _NoticeCapture:
                 list_items, list_total = items, total
         if board_sequences != sorted(board_sequences) or board_sequences[0] == board_sequences[1]:
             raise ValueError("Board responses arrived out of request order")
-        rows_by_id: dict[str, dict[str, Any]] = {}
-        response_ids: Counter[str] = Counter()
-        for item in (*top_items, *list_items):
-            row = _board_item(item, course["course_id"])
-            if row is None:
-                continue
-            native_id = row["native_id"]
-            response_ids[native_id] += 1
-            previous = rows_by_id.get(native_id)
-            if previous is not None and previous != row:
-                same_fields = all(previous[key] == value for key, value in row.items() if key != "date")
-                previous_date = previous["date"]
-                current_date = row["date"]
-                if (
-                    not same_fields
-                    or previous_date[:10] != current_date[:10]
-                    or len(previous_date) == len(current_date)
-                ):
-                    raise ValueError("Board item has conflicting duplicate entries")
-                if len(current_date) > len(previous_date):
-                    rows_by_id[native_id] = row
-            else:
-                rows_by_id[native_id] = row
+        top_rows, list_rows = (
+            [row for item in items if (row := _board_item(item, course["course_id"])) is not None]
+            for items in (top_items, list_items)
+        )
+        board = merge_board_lists(top_rows, list_rows)
+        # The table renders a pinned notice once per list.
+        response_ids = Counter(row["native_id"] for row in (*top_rows, *list_rows))
         await wait_page_ready(page, "notices", expected_course_id=course["course_id"], domain="notices")
 
         async def matching_rows() -> dict[str, Any]:
@@ -849,7 +857,7 @@ class _NoticeCapture:
             for path in ("/api/v1/board/notice/list/top", "/api/v1/board/notice/list")
         ):
             raise ValueError("Board response changed during extraction")
-        return list(rows_by_id.values())
+        return board
 
 
 async def collect_notice_todo(
