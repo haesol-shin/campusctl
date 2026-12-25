@@ -2,6 +2,11 @@
 
 All notable changes to campusctl are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release dates follow the local date convention (KST, Asia/Seoul).
 
+## [0.7.4] - 2026-12-25
+
+### Fixed
+- Sync and fetch work for a course with a pinned notice, which the LMS lists in both board lists under different numbers.
+
 ## [0.7.3] - 2026-12-25
 
 ### Fixed

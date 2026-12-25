@@ -92,10 +92,10 @@ If you set `PLAYWRIGHT_BROWSERS_PATH`, use the same value when installing Chromi
 
 ## Pin a version
 
-Install the pinned `v0.7.3` release with:
+Install the pinned `v0.7.4` release with:
 
 ```bash
-uv tool install --with-executables-from playwright git+https://github.com/haesol-shin/campusctl@v0.7.3
+uv tool install --with-executables-from playwright git+https://github.com/haesol-shin/campusctl@v0.7.4
 ```
 
 ## Pin a Playwright version
