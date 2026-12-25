@@ -14,6 +14,8 @@ from campusctl.wait_clock import current_clock
 
 SENTINEL = "secret-sentinel-9462"
 USERNAME = "authorized-user"
+AUTH_LOGIN_URL = "https://dcs-learning.cnu.ac.kr/apiCnuAuthLogin"
+LMS_LOGIN_URL = "https://dcs-lcms.cnu.ac.kr/api/v1/user/apiCnuLmsLogin"
 
 
 class FakeResponse:
@@ -77,7 +79,9 @@ class FakePage:
         route: FakeRoute | None = None,
         fill_error: bool = False,
         never_land: bool = False,
+        login_url: str = AUTH_LOGIN_URL,
     ) -> None:
+        self.login_url = login_url
         self.landing_visible = landing_visible
         self.form_visible = form_visible
         self.route_value = route or FakeRoute(response_data or {"header": {"code": 200}})
@@ -139,7 +143,7 @@ class FakePage:
     async def click(self, selector: str) -> None:
         assert selector == login.LOGIN_BUTTON_SELECTOR
         self.clicked = True
-        assert self.route_matcher("https://dcs-learning.cnu.ac.kr/apiCnuAuthLogin")
+        assert self.route_matcher(self.login_url)
         route_handler = self.route_handler
         assert route_handler is not None
 
@@ -237,6 +241,29 @@ def test_visible_login_form_is_filled_and_submitted_through_the_page(monkeypatch
 
 def test_rejected_credentials_are_redacted_and_fail_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     page = FakePage({"header": {"code": 401, "msg": SENTINEL}})
+    monkeypatch.setattr(login, "get_credentials", lambda _: (USERNAME, SENTINEL))
+
+    with pytest.raises(CampusError) as caught:
+        _run(_ensure(page))
+
+    assert caught.value.code == "login-failed"
+    _assert_redacted(caught.value)
+    assert page.unroutes == 1
+
+
+def test_lms_login_endpoint_without_ret_code_completes_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = FakePage({"header": {"msg": "OK", "code": 200}, "body": {}}, login_url=LMS_LOGIN_URL)
+    monkeypatch.setattr(login, "get_credentials", lambda _: (USERNAME, SENTINEL))
+
+    _run(_ensure(page))
+
+    assert page.route_value.fetch_count == page.route_value.fulfill_count == 1
+    assert page.landing_visible
+    assert page.routes == page.unroutes == 1
+
+
+def test_lms_login_endpoint_rejection_is_reported_as_login_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = FakePage({"header": {"msg": SENTINEL, "code": 401}, "body": {}}, login_url=LMS_LOGIN_URL)
     monkeypatch.setattr(login, "get_credentials", lambda _: (USERNAME, SENTINEL))
 
     with pytest.raises(CampusError) as caught:
