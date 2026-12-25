@@ -81,7 +81,8 @@ async def select_term(page: Any, term: str) -> None:
         PROTOCOL_TIMEOUT_SECONDS,
         "waiting for CNU course links",
     )
-    if await _rendered_term_ids(page, term) is not None:
+    shown = await bounded(_rendered_term_ids(page, term), PROTOCOL_TIMEOUT_SECONDS, "reading the term roster")
+    if shown is not None:
         return
 
     requests: list[Any] = []
@@ -144,7 +145,10 @@ async def read_roster(page: Any, terms: list[str], read: Callable[[], Awaitable[
         return await read()
     courses: list[dict] = []
     seen: set[str] = set()
+    trace = current_roster_requests(page)
     for term in terms:
+        if trace is not None:
+            trace.step = "term-selection"
         try:
             await select_term(page, term)
             rendered = await read()

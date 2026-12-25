@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 from config_patch import patch_load_config
+from virtual_clock import VirtualClock, settle
 
 from campusctl import cli
 from campusctl.attachment_policy import FetchedAttachment
@@ -18,6 +20,7 @@ from campusctl.domain_catalog import write_domain_catalog
 from campusctl.providers.cnu import attachment_transfer
 from campusctl.providers.cnu import materials as provider
 from campusctl.sync import DomainOutcome
+from campusctl.wait_clock import use_clock
 
 ID = "cnu_lms_material:course-a:file-1"
 ROW = {
@@ -490,3 +493,28 @@ def test_download_enters_the_course_through_the_rows_term(
     code, raw = _cli(["materials", "download", ID, "--json"], capsys)
     assert code == 0, raw
     assert "enter-course:2026/20" in calls
+
+
+def test_download_outlasts_a_term_switch_longer_than_one_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _catalog(tmp_path)
+    monkeypatch.setenv("CAMPUSCTL_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("campusctl.config.load_config", lambda: {})
+    real_step = provider._step
+    _fake_network(monkeypatch, tmp_path)
+    monkeypatch.setattr(provider, "_step", real_step)
+    clock = VirtualClock()
+
+    async def slow_entry(*_args: Any, **_kwargs: Any) -> None:
+        switch = asyncio.create_task(clock.sleep(12))
+        for seconds in (10, 2):
+            await settle()
+            clock.advance(seconds)
+        await switch
+
+    monkeypatch.setattr("campusctl.providers.cnu.course_context.prepare_course_section", slow_entry)
+    with use_clock(clock):
+        code, raw = _cli(["materials", "download", ID, "--json"], capsys)
+    assert code == 0, raw
+    assert clock.now() == 12

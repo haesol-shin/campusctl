@@ -91,6 +91,9 @@ class FetchDomain:
                 )
         if error.code == "entity-unknown" and self.entity_unknown is not None:
             return self.entity_unknown(error)
+        # A term failure's text holds only the term and a fixed reason, so it is safe to repeat.
+        if error.code == "course-discovery-failed":
+            return CampusError(error.code, f"{self.label} fetch: {error.message}", error.remediation, error.status)
         return None
 
 
