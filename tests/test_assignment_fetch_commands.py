@@ -14,6 +14,7 @@ from campusctl import composition
 from campusctl.command_types import CommandContext, CommandResult
 from campusctl.commands import assignments, fetch_queue, notices
 from campusctl.envelope import CampusError, error_item
+from campusctl.providers.cnu import courses
 
 
 def _dispatch(command: Any, args: Any) -> CommandResult:
@@ -260,6 +261,16 @@ def test_fetch_error_names_stage_without_exposing_provider_identity(
     assert item["code"] == "entity-unknown"
     assert item["message"] == f"{kind} fetch: {failed_step} failed."
     assert secret not in str(item)
+
+
+@pytest.mark.parametrize("domain", [assignments._DOMAIN, notices._DOMAIN], ids=lambda domain: domain.name)
+def test_fetch_keeps_a_failed_term_switch(domain: fetch_queue.FetchDomain) -> None:
+    failure = courses._term_failed("2025/10", "it is not in the term menu")
+    error = domain.fetch_error("detail capture", failure)
+    assert error_item(error) == {
+        **error_item(failure),
+        "message": f"{domain.label} fetch: Could not select term 2025/10: it is not in the term menu.",
+    }
 
 
 def test_fetch_timeout_keeps_only_known_detail_step() -> None:

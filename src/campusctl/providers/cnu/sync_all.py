@@ -144,7 +144,7 @@ async def _roster(page: Any, root: Path, headless: bool, domain: str, terms: lis
             raise CampusError(
                 "course-discovery-failed",
                 f"{domain} roster {trace.step}: {error.message if term_failure else _error_detail(error)}",
-                "Retry the sync.",
+                error.remediation if term_failure else "Retry the sync.",
                 "error",
             ) from None
     finally:

@@ -1592,11 +1592,24 @@ def test_an_unreadable_term_fails_the_sync_and_keeps_previous_rows(
         _, errors = _sync(config, tmp_path, ("lectures",))
         assert [error.code for error in errors] == ["course-discovery-failed"]
         assert failed_term in errors[0].message
+        assert "roster term-selection:" in errors[0].message
+        assert "[sync] terms" in errors[0].remediation
+        [diagnostic] = (tmp_path / "diagnostics").glob("roster-*.json")
+        assert json.loads(diagnostic.read_text(encoding="utf-8"))["step"] == "term-selection"
         catalog = read_catalog(catalog_path(tmp_path))
         assert catalog["enrollment_state"] == "unknown"
         assert catalog["courses"] == [old_course]
         assert catalog["lectures"] == [old_row]
         assert not any(path == "/api/v1/course/addSessionCourseInfo" for _, path, _ in server.requests)
+
+
+def test_a_roster_failure_without_a_term_list_asks_for_a_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with fixture_server() as server:
+        server.term_mode = "ok"
+        config = _install_fixture(monkeypatch, server)
+        monkeypatch.setattr(sync_all, "parse_courses", lambda _raw: [])
+        _, errors = _sync(config, tmp_path, ("lectures",))
+        assert [(error.code, error.remediation) for error in errors] == [("course-discovery-failed", "Retry the sync.")]
 
 
 def test_one_failed_term_selection_fails_only_that_course(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
