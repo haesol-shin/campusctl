@@ -2,6 +2,11 @@
 
 All notable changes to campusctl are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release dates follow the local date convention (KST, Asia/Seoul).
 
+## [0.8.0] - 2026-12-25
+
+### Added
+- `[sync] terms` collects the listed LMS terms together; fetch, download and play open a course in its own term.
+
 ## [0.7.4] - 2026-12-25
 
 ### Fixed
