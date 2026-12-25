@@ -2,6 +2,14 @@
 
 All notable changes to campusctl are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release dates follow the local date convention (KST, Asia/Seoul).
 
+## [0.8.1] - 2026-12-25
+
+### Fixed
+- Material download no longer times out while a slow LMS is still switching terms.
+- A failed term switch during sync names the term selection step and asks to check `[sync] terms`.
+- A failed term switch during notice or assignment fetch keeps the term, the reason and the advice.
+- Document that same-named courses in two listed terms fail each other's notice sync.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added
