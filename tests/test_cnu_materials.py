@@ -1138,6 +1138,7 @@ def test_lecture_viewer_reopens_only_when_the_file_count_changes() -> None:
         {"attach_file_list": [attach("71", "99", "slides.pdf")]},
         {"course_id": "course-b", "attach_file_list": [attach("71", "12", "slides.pdf")]},
         {"weekseq_no": "99", "attach_file_list": []},
+        {"course_id": "course-b", "weekseq_no": "99", "attach_file_list": []},
     ],
 )
 def test_lecture_response_of_another_course_or_lecture_is_rejected(foreign: dict) -> None:
@@ -1146,6 +1147,17 @@ def test_lecture_response_of_another_course_or_lecture_is_rejected(foreign: dict
     with pytest.raises(CampusError) as caught:
         _lecture_sync(site, [])
     assert "reading the lecture file list" in caught.value.message
+
+
+def test_session_with_two_videos_yields_the_files_of_the_opened_lecture() -> None:
+    handout = attach("71", "13", "slides.pdf")
+    site = LectureSite(
+        lecture("12", handout, count=0, session="s"),
+        lecture("13", handout, session="s"),
+    )
+    (rows,) = _lecture_sync(site, [])
+    assert site.opened == ["13"]
+    assert [(row["file_id"], row["archive_entry"]["board_item_id"]) for row in rows] == [("71", "13")]
 
 
 def test_failed_lecture_keeps_read_rows_and_previous_rows_of_failed_and_unread_lectures() -> None:
