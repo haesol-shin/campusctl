@@ -23,3 +23,8 @@ def notice_entity_id(course_id: str, displayed_date_time: str, number: str) -> s
 def material_entity_id(course_id: str, file_id: str) -> str:
     """Return the stable full identity for a course material."""
     return f"cnu_lms_material:{_component(course_id, 'course_id')}:{_component(file_id, 'file_id')}"
+
+
+def lecture_material_entity_id(course_id: str, file_id: str) -> str:
+    """Return the identity of a lecture reference file; its IDs are a separate LMS number space."""
+    return f"cnu_lms_material:{_component(course_id, 'course_id')}:lecture:{_component(file_id, 'file_id')}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from campusctl.domain_catalog import (
     write_domain_catalog,
 )
 from campusctl.envelope import CampusError
-from campusctl.providers.cnu import assignments, materials, notices
+from campusctl.providers.cnu import assignments, lecture_files, materials, notices
 from campusctl.providers.cnu.course_context import (
     _TOPBAR_COURSE_JS,
     COURSE_MENU_TIMEOUT_MS,
@@ -79,6 +80,23 @@ class _Stage:
     failures: list[dict[str, str]] = field(default_factory=list)
     errors: list[CampusError] = field(default_factory=list)
     outside_rows: list[dict[str, Any]] = field(default_factory=list)
+    # Courses whose rows are published although one part of them is stale.
+    incomplete: list[dict[str, str]] = field(default_factory=list)
+
+    def partial(self, domain: str, course: dict[str, Any], error: Exception) -> None:
+        reason = "course-sync-failed"
+        if isinstance(error, CampusError) and error.code == "item-identity-missing":
+            reason = error.code
+        self.incomplete.append({"course_id": course["course_id"], "label": course["label"], "reason": reason})
+        detail = error.message if isinstance(error, CampusError) else f"lecture files: {type(error).__name__}"
+        self.errors.append(
+            CampusError(
+                reason,
+                f"{domain} sync failed for {course['label']} ({course['course_id']}) at {detail}",
+                "Check the course in the LMS and retry sync.",
+                "error",
+            )
+        )
 
     def fail(
         self, domain: str, course: dict[str, Any], step: str, error: Exception | None = None, detail: str | None = None
@@ -243,7 +261,9 @@ async def _section(
     course: dict[str, Any],
     courses: list[dict[str, Any]],
     todo: dict[str, list[dict[str, Any]]],
+    weeks: dict[str, list[lecture_files.Lecture]] | None,
 ) -> list[dict[str, Any]]:
+    """Collect one domain. A lecture section fills ``weeks`` so materials can skip a second visit."""
     with browser.profile_labels(domain=domain, course=ordinal, page_kind=_PAGE_KIND[domain]):
         menu = {
             "lectures": COURSE_ROOM_URL_ANCHOR,
@@ -302,14 +322,24 @@ async def _section(
             )
             raise ValueError("Section menu left the verified course page")
         if domain == "lectures":
-            with (
-                browser.profile_span("document-commit", wait_kind="navigation"),
-                browser.profile_span("wait", wait_kind="action"),
-            ):
-                await browser.bounded(
-                    page.click(COURSE_ROOM_URL_ANCHOR), browser.PROTOCOL_TIMEOUT_SECONDS, "opening lecture section"
-                )
-            return await collect_lectures_rows(page, course, ordinal=ordinal)
+            window = None if weeks is None else lecture_files.arm_week_list(page)
+            try:
+                with (
+                    browser.profile_span("document-commit", wait_kind="navigation"),
+                    browser.profile_span("wait", wait_kind="action"),
+                ):
+                    await browser.bounded(
+                        page.click(COURSE_ROOM_URL_ANCHOR), browser.PROTOCOL_TIMEOUT_SECONDS, "opening lecture section"
+                    )
+                rows = await collect_lectures_rows(page, course, ordinal=ordinal)
+                if window is not None:
+                    # Only a shortcut: materials revisits the room and reports any failure there.
+                    with suppress(Exception):
+                        weeks[course["course_id"]] = await lecture_files.read_week_list(window, course["course_id"])
+                return rows
+            finally:
+                if window is not None:
+                    window.close()
         if domain == "assignments":
             capture = assignments.arm_assignment_capture(page)
             with (
@@ -368,6 +398,19 @@ def _previous_outside_courses(root: Path, roster: list[dict[str, Any]]) -> list[
     ]
 
 
+def _previous_lecture_files(root: Path) -> dict[str, list[dict[str, Any]]]:
+    """Lecture file rows of the previous materials catalog, per course."""
+    try:
+        previous = read_domain_catalog("materials", domain_catalog_path("materials", root))
+    except CampusError:
+        return {}
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for row in previous["materials"]:
+        if isinstance(row, dict) and row.get("source") == "lecture":
+            rows.setdefault(row["course"]["id"], []).append(row)
+    return rows
+
+
 def _stage_catalog(
     domain: str, stage: _Stage, roster: list[dict[str, Any]], selected_course_id: str | None, root: Path
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -406,6 +449,8 @@ def _stage_catalog(
                 selected_course_id=selected_course_id,
                 outside_rows=stage.outside_rows if domain == "notices" else None,
             )
+        if stage.incomplete:
+            merged["failed_courses"] = [*merged["failed_courses"], *stage.incomplete]
     if domain == "lectures":
         validate_lecture_catalog(merged, catalog_path(root))
     else:
@@ -416,9 +461,9 @@ def _stage_catalog(
     elif domain == "lectures":
         result_failures = [{"course_id": item["course_id"], "label": item["label"]} for item in stage.failures]
     else:
-        result_failures = stage.failures
+        result_failures = [*stage.failures, *stage.incomplete]
     return merged, {
-        "courses": len(stage.successful),
+        "courses": len(stage.successful) - len(stage.incomplete),
         domain: len(stage.rows),
         **(
             {"incomplete": sum(row["completion"] == "incomplete" for row in stage.rows)} if domain == "lectures" else {}
@@ -542,6 +587,8 @@ async def sync_all(  # noqa: C901
                             "error",
                         ) from None
                 selected_before = False
+                previous_files = _previous_lecture_files(root) if "materials" in domains else {}
+                weeks: dict[str, list[lecture_files.Lecture]] | None = {} if "materials" in domains else None
                 session_step = "course traversal"
                 for ordinal, course in enumerate(selected_courses, 1):
                     if selected_before:
@@ -570,7 +617,7 @@ async def sync_all(  # noqa: C901
                             staged[domain].fail(domain, course, "todo extraction", todo_error, todo_detail)
                             continue
                         try:
-                            rows = await _section(page, ordinal, domain, course, roster, todo_rows)
+                            rows = await _section(page, ordinal, domain, course, roster, todo_rows, weeks)
                         except Exception as error:
                             try:
                                 path = urlsplit(page.main_frame.url).path
@@ -584,6 +631,19 @@ async def sync_all(  # noqa: C901
                                 break
                             staged[domain].fail(domain, course, "section extraction", error)
                         else:
+                            if domain == "materials":
+                                held = previous_files.get(course["course_id"], [])
+                                try:
+                                    with browser.profile_labels(domain=domain, course=ordinal, page_kind="lecture"):
+                                        rows += await lecture_files.collect_lecture_rows(
+                                            page, course, held, weeks.get(course["course_id"])
+                                        )
+                                except lecture_files.IncompleteLectureFiles as error:
+                                    rows += error.rows
+                                    staged[domain].partial(domain, course, error)
+                                except Exception as error:
+                                    rows += held
+                                    staged[domain].partial(domain, course, error)
                             staged[domain].successful.add(course["course_id"])
                             staged[domain].rows.extend(rows)
         except CampusError as error:

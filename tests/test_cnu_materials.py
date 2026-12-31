@@ -10,11 +10,12 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+from lecture_site import COURSE, ORIGIN, PDF, LectureSite, attach, lecture
 from playwright.async_api import Error as PlaywrightError
 from virtual_clock import VirtualClock, drive
 
 from campusctl.envelope import CampusError
-from campusctl.providers.cnu import materials, readiness
+from campusctl.providers.cnu import lecture_files, materials, readiness
 
 _FIXTURE = Path(__file__).parent / "fixtures/lms_sources/materials_archive.json"
 
@@ -1079,3 +1080,85 @@ def test_non_timeout_proof_error_does_not_turn_into_fallback() -> None:
     assert page.events.count(materials._ARCHIVE_MENU) == 0
     assert page.listeners["request"] == []
     assert all(handle.disposed for handle in page.handles)
+
+
+def _lecture_sync(site: LectureSite, *runs: list[dict]) -> list:
+    """Run one lecture collection per ``previous`` row list, from the archive page."""
+    course = {"course_id": COURSE, "label": "Example Course"}
+
+    async def run() -> list:
+        results = []
+        async with site.page() as page:
+            for previous in runs:
+                await page.goto(ORIGIN + "/std/archive")
+                results.append(await lecture_files.collect_lecture_rows(page, course, previous))
+        return results
+
+    return asyncio.run(run())
+
+
+def test_lecture_files_open_only_counted_open_lectures_of_the_room_week_list() -> None:
+    site = LectureSite(
+        lecture("10"),
+        lecture("11", count=1, opened=False),
+        lecture("12", attach("71", "12", "slides.pdf")),
+        lecture("13", attach("72", "13", "a.pdf"), attach("73", "13", "notes.pdf", upload_type="cms")),
+    )
+    (rows,) = _lecture_sync(site, [])
+    assert site.opened == ["12", "13"]
+    assert rows[0] == {
+        "entity_id": f"cnu_lms_material:{COURSE}:lecture:71",
+        "course": {"id": COURSE, "label": "Example Course"},
+        "archive_entry": {"board_item_id": "12", "title": "Lesson 12"},
+        "file_id": "71",
+        "display_name": "slides.pdf",
+        "filename": "slides.pdf",
+        "media_type": None,
+        "size_bytes": len(PDF),
+        "downloadable": True,
+        "unavailable_reason": None,
+        "source": "lecture",
+    }
+    assert [(row["file_id"], row["downloadable"]) for row in rows] == [("71", True), ("72", True), ("73", False)]
+
+
+def test_lecture_viewer_reopens_only_when_the_file_count_changes() -> None:
+    site = LectureSite(lecture("12", attach("71", "12", "slides.pdf")))
+    (first,) = _lecture_sync(site, [])
+    (kept,) = _lecture_sync(site, first)
+    assert kept == first and site.opened == ["12"]
+    site.lectures = [lecture("12", attach("71", "12", "slides.pdf"), attach("72", "12", "more.pdf"))]
+    (changed,) = _lecture_sync(site, first)
+    assert [row["file_id"] for row in changed] == ["71", "72"] and site.opened == ["12", "12"]
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        {"attach_file_list": [attach("71", "99", "slides.pdf")]},
+        {"course_id": "course-b", "attach_file_list": [attach("71", "12", "slides.pdf")]},
+        {"weekseq_no": "99", "attach_file_list": []},
+    ],
+)
+def test_lecture_response_of_another_course_or_lecture_is_rejected(foreign: dict) -> None:
+    site = LectureSite(lecture("12", attach("71", "12", "slides.pdf")))
+    site.foreign = foreign
+    with pytest.raises(CampusError) as caught:
+        _lecture_sync(site, [])
+    assert "reading the lecture file list" in caught.value.message
+
+
+def test_failed_lecture_keeps_read_rows_and_previous_rows_of_failed_and_unread_lectures() -> None:
+    site = LectureSite(
+        lecture("12", attach("71", "12", "slides.pdf")),
+        lecture("13", count=2),
+        lecture("14", attach("74", "14", "a.pdf"), attach("75", "14", "b.pdf")),
+    )
+    previous = [
+        {"file_id": file_id, "archive_entry": {"board_item_id": weekseq_no, "title": "Lesson"}}
+        for file_id, weekseq_no in (("72", "13"), ("74", "14"), ("60", "gone"))
+    ]
+    with pytest.raises(lecture_files.IncompleteLectureFiles) as caught:
+        _lecture_sync(site, previous)
+    assert [row["file_id"] for row in caught.value.rows] == ["71", "72", "74"]
+    assert "reading the lecture file list" in caught.value.message

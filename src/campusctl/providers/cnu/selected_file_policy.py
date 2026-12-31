@@ -13,6 +13,8 @@ FILE_TEMPLATES = {
     "https://dcs-lcms.cnu.ac.kr": "/upload/{storage-id}/{encoded-filename}",
     "https://dcs-learning.cnu.ac.kr": "/file/{term}/{course}/board/{board-manager}/{board-item}/{stored-filename}",
 }
+_LECTURE_FILE_ORIGIN = "https://dcs-learning.cnu.ac.kr"
+_LECTURE_FILE_TEMPLATE = "/file/{owner}/{course}/contents/{weekseq-no}/{stored-filename}"
 
 
 class SelectedFileDenied(CampusError):
@@ -34,7 +36,7 @@ class SelectedFileRequest:
 
 def match_selected_file_path(path_template: str, path: str) -> dict[str, str] | None:
     """Match an official file template without decoding a slash or normalizing a path."""
-    if path_template not in FILE_TEMPLATES.values() or not isinstance(path, str):
+    if path_template not in (*FILE_TEMPLATES.values(), _LECTURE_FILE_TEMPLATE) or not isinstance(path, str):
         return None
     template_parts, parts = path_template.split("/"), path.split("/")
     if len(parts) != len(template_parts):
@@ -58,6 +60,24 @@ def match_selected_file_path(path_template: str, path: str) -> dict[str, str] | 
         elif expected != segment:
             return None
     return captures
+
+
+def bind_lecture_file_url(url: str, course_id: str, weekseq_no: str) -> None:
+    """Accept a lecture file download only from its own course and lecture."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise SelectedFileDenied() from exc
+    captures = match_selected_file_path(_LECTURE_FILE_TEMPLATE, parsed.path)
+    if (
+        f"{parsed.scheme}://{parsed.netloc}" != _LECTURE_FILE_ORIGIN
+        or parsed.query
+        or parsed.fragment
+        or captures is None
+        or captures["course"] != course_id
+        or captures["weekseq-no"] != weekseq_no
+    ):
+        raise SelectedFileDenied()
 
 
 def bind_selected_file_request(

@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 from config_patch import patch_load_config
+from lecture_site import COURSE, ORIGIN, LectureSite, attach, lecture
+from lecture_site import PDF as PDF_BYTES
 from virtual_clock import VirtualClock, settle
 
 from campusctl import cli
@@ -19,6 +21,7 @@ from campusctl.commands import materials
 from campusctl.domain_catalog import write_domain_catalog
 from campusctl.providers.cnu import attachment_transfer
 from campusctl.providers.cnu import materials as provider
+from campusctl.providers.cnu.selected_file_policy import SelectedFileDenied, bind_lecture_file_url
 from campusctl.sync import DomainOutcome
 from campusctl.wait_clock import use_clock
 
@@ -518,3 +521,93 @@ def test_download_outlasts_a_term_switch_longer_than_one_step(
         code, raw = _cli(["materials", "download", ID, "--json"], capsys)
     assert code == 0, raw
     assert clock.now() == 12
+
+
+def _lecture_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], site: LectureSite
+) -> tuple[int, dict[str, Any]]:
+    row = {
+        **ROW,
+        "entity_id": f"cnu_lms_material:{COURSE}:lecture:71",
+        "archive_entry": {"board_item_id": "12", "title": "Lesson 12"},
+        "file_id": "71",
+        "display_name": "slides.pdf",
+        "filename": "slides.pdf",
+        "source": "lecture",
+    }
+    write_domain_catalog(
+        "materials",
+        {"courses": [{"course_id": COURSE, "label": "Example Course"}], "materials": [row]},
+        tmp_path / "catalog" / "materials.json",
+    )
+
+    @asynccontextmanager
+    async def session(*args: Any, **kwargs: Any):
+        async with site.page() as page:
+            yield SimpleNamespace(page=page, context=page.context)
+
+    async def nothing(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def enter_course(page: Any, *args: Any, **kwargs: Any) -> None:
+        await page.goto(ORIGIN + "/std/lecture")
+
+    monkeypatch.setenv("CAMPUSCTL_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("campusctl.config.load_config", lambda: {})
+    monkeypatch.setattr("campusctl.browser.open_session", session)
+    monkeypatch.setattr("campusctl.browser.settle_sso_popups", nothing)
+    monkeypatch.setattr("campusctl.providers.cnu.login.ensure_logged_in", nothing)
+    monkeypatch.setattr("campusctl.providers.cnu.course_context.prepare_course_section", enter_course)
+    code, raw = _cli(["materials", "download", row["entity_id"], "--out", str(tmp_path / "out"), "--json"], capsys)
+    return code, json.loads(raw)
+
+
+def test_lecture_file_download_saves_the_browser_download_after_a_slow_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site = LectureSite(lecture("12", attach("71", "12", "slides.pdf")))
+    site.overlay_ms = 7500
+    code, payload = _lecture_download(tmp_path, monkeypatch, capsys, site)
+    assert code == 0, payload
+    assert payload["result"]["material"]["outcome"] == "saved"
+    assert (tmp_path / "out" / "slides.pdf").read_bytes() == PDF_BYTES
+    assert [path.name for path in (tmp_path / "out").iterdir()] == ["slides.pdf"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"lectures": [lecture("12", attach("99", "12", "other.pdf"))]}, "entity-unknown"),
+        ({"file_url": "https://dcs-learning.cnu.ac.kr/file/o/course-b/contents/12/{stored}"}, "policy-blocked"),
+        ({"file_url": "https://dcs-learning.cnu.ac.kr/file/o/course-a/contents/13/{stored}"}, "policy-blocked"),
+        ({"file_bytes": b"<html>not a pdf</html>"}, "unsupported-media-type"),
+    ],
+)
+def test_lecture_file_download_failures_publish_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: dict[str, Any],
+    expected: str,
+) -> None:
+    site = LectureSite(lecture("12", attach("71", "12", "slides.pdf")))
+    for name, value in change.items():
+        setattr(site, name, value)
+    code, payload = _lecture_download(tmp_path, monkeypatch, capsys, site)
+    assert code != 0 and payload["errors"][0]["code"] == expected, payload
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://dcs-lcms.cnu.ac.kr/file/o/course-a/contents/12/s.pdf",
+        "http://dcs-learning.cnu.ac.kr/file/o/course-a/contents/12/s.pdf",
+        "https://dcs-learning.cnu.ac.kr/file/o/course-a/board/12/s.pdf",
+        "https://dcs-learning.cnu.ac.kr/file/o/course-a/contents/12/s.pdf?x=1",
+        "https://dcs-learning.cnu.ac.kr/file/o/course-a/contents/12/%2e%2e",
+    ],
+)
+def test_lecture_file_url_outside_its_route_is_blocked(url: str) -> None:
+    with pytest.raises(SelectedFileDenied):
+        bind_lecture_file_url(url, "course-a", "12")
