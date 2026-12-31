@@ -176,11 +176,20 @@ async def _overlay_cleared(page: Any) -> None:
 
 
 def _attached_files(body: Mapping[str, Any], course_id: str, weekseq_no: str) -> list[dict[str, Any]]:
-    """Files of this lecture's own response; any other course or lecture rejects it whole."""
+    """Files of the opened lecture's entries in the response its viewer requested.
+
+    A session with several videos answers with one entry per video, so other lectures' entries are
+    skipped. An entry of another course, a response without this lecture or a foreign file in one of
+    its entries rejects the response whole.
+    """
     files: dict[str, dict[str, Any]] = {}
+    listed = False
     for entry in _records(body, "learning_list"):
-        if entry.get("course_id", course_id) != course_id or str(entry.get("weekseq_no", weekseq_no)) != weekseq_no:
-            raise ValueError("lecture response belongs to another lecture")
+        if entry.get("course_id", course_id) != course_id:
+            raise ValueError("lecture response belongs to another course")
+        if str(entry.get("weekseq_no", weekseq_no)) != weekseq_no:
+            continue
+        listed = True
         for item in _records(entry, "attach_file_list") if entry.get("attach_file_list") is not None else []:
             if str(item.get("weekseq_no")) != weekseq_no or item.get("course_id", course_id) != course_id:
                 raise ValueError("lecture file belongs to another lecture")
@@ -189,6 +198,8 @@ def _attached_files(body: Mapping[str, Any], course_id: str, weekseq_no: str) ->
                 raise CampusError("item-identity-missing", "lecture file has no identity", status="error")
             if files.setdefault(file_id.strip(), item) != item:
                 raise CampusError("item-identity-missing", "lecture file identity is ambiguous", status="error")
+    if not listed:
+        raise ValueError("lecture response belongs to another lecture")
     return [{**item, "attach_file_no": file_id} for file_id, item in files.items()]
 
 

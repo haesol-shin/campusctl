@@ -29,8 +29,16 @@ def attach(file_id: str, weekseq_no: str, name: str, **extra: Any) -> dict[str, 
     }
 
 
-def lecture(weekseq_no: str, *files: dict[str, Any], count: int | None = None, opened: bool = True) -> dict[str, Any]:
+def lecture(
+    weekseq_no: str,
+    *files: dict[str, Any],
+    count: int | None = None,
+    opened: bool = True,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """One video; lectures naming the same ``session`` answer each other's viewer request."""
     return {
+        "session": session or weekseq_no,
         "weekseq_no": weekseq_no,
         "files": list(files),
         "count": len(files) if count is None else count,
@@ -56,7 +64,9 @@ document.addEventListener('click', async event => {
     $('previewModal').style.display = 'block';
     $('loadingModal').style.display = 'block';
     const data = await post('/api/v1/week/getWeekLearning', {weekseq_no});
-    const files = data.body.learning_list.flatMap(entry => entry.attach_file_list);
+    const files = data.body.learning_list
+        .filter(entry => (entry.weekseq_no ?? weekseq_no) === weekseq_no)
+        .flatMap(entry => entry.attach_file_list);
     $('btnPreviewAttachFile').style.display = files.length ? 'inline' : 'none';
     $('attachFilePop').replaceChildren(...files.map(file => {
         const link = document.createElement('a');
@@ -86,7 +96,7 @@ class LectureSite:
         self.overlay_ms = 0
         self.file_bytes = PDF
         self.file_url = f"{ORIGIN}/file/owner-1/{COURSE}/contents/{{weekseq_no}}/{{stored}}"
-        # Entries returned instead of the opened lecture's own response.
+        # Entry returned instead of the opened session's own entries.
         self.foreign: dict[str, Any] | None = None
 
     def _week_list(self, room: bool) -> list[dict[str, Any]]:
@@ -133,8 +143,18 @@ class LectureSite:
             else:
                 weekseq_no = sent["weekseq_no"]
                 self.opened.append(weekseq_no)
-                files = next(item["files"] for item in self.lectures if item["weekseq_no"] == weekseq_no)
-                body = {"learning_list": [self.foreign or {"attach_file_list": files}]}
+                session = next(item["session"] for item in self.lectures if item["weekseq_no"] == weekseq_no)
+                entries = [
+                    {
+                        "course_id": COURSE,
+                        "weekseq_no": item["weekseq_no"],
+                        "module_type": "LV",
+                        "attach_file_list": item["files"],
+                    }
+                    for item in self.lectures
+                    if item["session"] == session
+                ]
+                body = {"learning_list": [self.foreign] if self.foreign else entries}
             await route.fulfill(json={"header": {"code": 200}, "body": body})
         elif "/contents/" in path:
             stored = path.rsplit("/", 1)[-1]
