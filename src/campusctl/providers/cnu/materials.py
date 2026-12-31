@@ -196,6 +196,7 @@ def _target_row(
         "unavailable_reason": None
         if downloadable
         else ("official-name-unavailable" if not filename.strip() else "unsupported-media-type"),
+        "source": "archive",
     }
 
 
@@ -206,8 +207,10 @@ async def _step(awaitable: Any, description: str) -> Any:
 class _RequestWindow:
     """Correlate responses to requests initiated after this course's document."""
 
-    def __init__(self, page: Any) -> None:
+    def __init__(self, page: Any, *, document_path: str = "/std/archive", page_kind: str = "archive") -> None:
         self.page = page
+        self.document_path = document_path
+        self.page_kind = page_kind
         self.requests: list[Any] = []
         self.responses: dict[int, Any] = {}
         self.commits: list[int] = []
@@ -224,7 +227,7 @@ class _RequestWindow:
         self.page.remove_listener("response", self._received)
 
     def _navigated(self, frame: Any) -> None:
-        if frame is self.page.main_frame and urlsplit(frame.url).path == "/std/archive":
+        if frame is self.page.main_frame and urlsplit(frame.url).path == self.document_path:
             self.commits.append(len(self.requests))
 
     def _started(self, request: Any) -> None:
@@ -269,7 +272,7 @@ class _RequestWindow:
             while True:
                 matches = self.matches(path, method, after=after)
                 if len(matches) > 1:
-                    raise ValueError("duplicate archive response")
+                    raise ValueError(f"duplicate {self.page_kind} response")
                 if matches:
                     response = self.responses.get(id(matches[0][1]))
                     if response is not None:
@@ -277,12 +280,12 @@ class _RequestWindow:
                         if remaining <= 0:
                             raise TimeoutError
                         if (
-                            await bounded(finish_response(response), remaining, "finishing archive response")
+                            await bounded(finish_response(response), remaining, f"finishing {self.page_kind} response")
                             is not None
                         ):
-                            raise ValueError("archive response incomplete")
+                            raise ValueError(f"{self.page_kind} response incomplete")
                         if response.status != 200 or len(self.matches(path, method, after=after)) != 1:
-                            raise ValueError("archive response failed or duplicated")
+                            raise ValueError(f"{self.page_kind} response failed or duplicated")
                         return response
                 self.changed.clear()
                 remaining = deadline - clock.now()
@@ -290,8 +293,10 @@ class _RequestWindow:
                     raise TimeoutError
                 await clock.wait_for(self.changed.wait(), remaining)
 
-        with profile_span("response-completion", wait_kind="response", domain="materials", page_kind="archive"):
-            return await bounded(completed(), SECTION_RESPONSE_TIMEOUT_MS / 1000, "waiting for archive response")
+        with profile_span("response-completion", wait_kind="response", domain="materials", page_kind=self.page_kind):
+            return await bounded(
+                completed(), SECTION_RESPONSE_TIMEOUT_MS / 1000, f"waiting for {self.page_kind} response"
+            )
 
 
 _ATTACH_LIST = "/api/v1/archive/getAttachFileList"

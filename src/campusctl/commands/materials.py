@@ -1,4 +1,4 @@
-"""Reviewed archive metadata and one selected, verified material download."""
+"""Reviewed material metadata and one selected, verified material download."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--json", action="store_true", default=argparse.SUPPRESS, help="emit the JSON response envelope"
     )
     commands = domain.add_subparsers(dest="materials_command", parser_class=EnvelopeArgumentParser)
-    listing = commands.add_parser("list", help="list cached archive files")
+    listing = commands.add_parser("list", help="list cached material files")
     listing.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="emit the JSON response envelope"
     )
@@ -190,7 +190,7 @@ def _download_selected(
         raise CampusError(
             "unsupported-media-type",
             "The selected material is not downloadable.",
-            "Select an approved non-video archive attachment.",
+            "Select an approved non-video attachment.",
             "user-action",
         )
     from campusctl.config import load_config
@@ -242,7 +242,6 @@ async def _download(
     *,
     headless: bool = False,
 ) -> dict[str, Any]:
-    from campusctl.attachment_policy import MAX_ATTACHMENT_BYTES, OfficialAttachmentTarget, RequestPolicy
     from campusctl.browser import open_session
     from campusctl.material_files import (
         adopt_attachment,
@@ -252,23 +251,12 @@ async def _download(
         verified_receipt,
         write_receipt,
     )
-    from campusctl.providers.cnu.course_context import open_course_section, prepare_course_section
+    from campusctl.providers.cnu.course_context import prepare_course_section
+    from campusctl.providers.cnu.lecture_files import fetch_lecture_file
     from campusctl.providers.cnu.login import COURSE_LINK_SELECTOR, MY_LECTURE_URL, ensure_logged_in
-    from campusctl.providers.cnu.materials import (
-        _ARCHIVE_MENU,
-        _CLICK_ICON_JS,
-        _MODAL,
-        _archive_navigation,
-        _archive_state,
-        _select_page,
-        _step,
-        enumerate_archive,
-    )
+    from campusctl.providers.cnu.materials import _step
 
     entity_id = row["entity_id"]
-    course_id = row["course"]["id"]
-    post_id = row["archive_entry"]["board_item_id"]
-    file_id = row["file_id"]
     async with open_session(config, data_dir=root, headless=headless, operation="materials.download") as session:
         destination, course_root = resolve_download_layout(config, row, out)
         output_dir = prepare_output_dir(root, entity_id, destination)
@@ -289,70 +277,13 @@ async def _download(
         await settle_sso_popups(session, domain="materials")
         await _step(page.goto(MY_LECTURE_URL), "opening course roster")
         # No outer limit: a term switch may take longer than one step, and each inner wait is bounded.
-        await prepare_course_section(page, config, course_id, "archive", term=row["course"].get("term"))
-        await _archive_navigation(page, lambda: open_course_section(page, "archive"))
-        course = {"course_id": course_id, "label": row["course"]["label"]}
-        current = await enumerate_archive(page, course)
-        if (
-            len(
-                [
-                    item
-                    for item in current
-                    if item["entity_id"] == entity_id
-                    and item["archive_entry"]["board_item_id"] == post_id
-                    and item["file_id"] == file_id
-                    and item["downloadable"] is True
-                ]
-            )
-            != 1
-        ):
-            raise CampusError("entity-unknown", "Selected archive file or parent no longer matches the catalog.")
-        await _archive_navigation(page, lambda: page.click(_ARCHIVE_MENU))
-        state = await _archive_state(page, 1)
-        pages = (state["total_count"] + state["page_size"] - 1) // state["page_size"]
-        selected_page = 1 if any(item["board_item_id"] == post_id for item in state["posts"]) else None
-        if selected_page is None:
-            for number in range(2, pages + 1):
-                await _select_page(page, number)
-                state = await _archive_state(page, number)
-                if any(item["board_item_id"] == post_id for item in state["posts"]):
-                    selected_page = number
-                    break
-        if selected_page is None:
-            raise CampusError("entity-unknown", "Selected archive parent no longer exists.")
-        await _step(page.evaluate(_CLICK_ICON_JS, post_id), "opening selected archive parent")
-        inline_parent = f'#listBody tr:has([data-act="file"][data-boarditem_no={json.dumps(post_id)}])'
-        modal = False
-        try:
-            await _step(page.wait_for_selector(_MODAL, timeout=7000), "waiting for selected file modal")
-            modal = True
-        except CampusError as error:
-            if error.code != "browser-timeout":
-                raise
-        modal_locator = f'#file_download [data-act="downloadFile"][data-id={json.dumps(file_id)}]'
-        modal_matches = (
-            await _step(page.locator(modal_locator).count(), "checking selected modal control") if modal else 0
-        )
-        if modal_matches > 1:
-            raise CampusError("entity-unknown", "Selected archive control is ambiguous.")
-        if modal_matches == 1:
-            locator = modal_locator
+        lecture = row.get("source") == "lecture"
+        section = "course" if lecture else "archive"
+        await prepare_course_section(page, config, row["course"]["id"], section, term=row["course"].get("term"))
+        if lecture:
+            fetched = await fetch_lecture_file(page, row, output_dir)
         else:
-            if await _step(page.locator(inline_parent).count(), "checking selected archive row") != 1:
-                raise CampusError("entity-unknown", "Selected archive parent no longer exists.")
-            locator = f'{inline_parent} [data-act="downloadFile"][data-id={json.dumps(file_id)}]'
-            if await _step(page.locator(locator).count(), "checking selected inline control") != 1:
-                raise CampusError("entity-unknown", "Selected archive control no longer exists.")
-        fetched = await _step(
-            resolution.transfer(
-                page,
-                OfficialAttachmentTarget(file_id, "archive", post_id, locator, None),
-                RequestPolicy(row["filename"]),
-                output_dir,
-                max_bytes=MAX_ATTACHMENT_BYTES,
-            ),
-            "fetching selected archive attachment",
-        )
+            fetched = await _fetch_archive(page, row, output_dir, resolution)
         try:
             published = (
                 adopt_attachment(
@@ -380,6 +311,87 @@ async def _download(
         return _result(
             row, str(published.path), fetched.size_bytes, fetched.sha256, published.outcome, resolution.provenance
         )
+
+
+async def _fetch_archive(page: Any, row: dict[str, Any], output_dir: Path, resolution: SourceResolution) -> Any:
+    """From the selected course's entry page, fetch one file still listed by its archive post."""
+    from campusctl.attachment_policy import MAX_ATTACHMENT_BYTES, OfficialAttachmentTarget, RequestPolicy
+    from campusctl.providers.cnu.course_context import open_course_section
+    from campusctl.providers.cnu.materials import (
+        _ARCHIVE_MENU,
+        _CLICK_ICON_JS,
+        _MODAL,
+        _archive_navigation,
+        _archive_state,
+        _select_page,
+        _step,
+        enumerate_archive,
+    )
+
+    entity_id = row["entity_id"]
+    post_id = row["archive_entry"]["board_item_id"]
+    file_id = row["file_id"]
+    await _archive_navigation(page, lambda: open_course_section(page, "archive"))
+    course = {"course_id": row["course"]["id"], "label": row["course"]["label"]}
+    current = await enumerate_archive(page, course)
+    if (
+        len(
+            [
+                item
+                for item in current
+                if item["entity_id"] == entity_id
+                and item["archive_entry"]["board_item_id"] == post_id
+                and item["file_id"] == file_id
+                and item["downloadable"] is True
+            ]
+        )
+        != 1
+    ):
+        raise CampusError("entity-unknown", "Selected archive file or parent no longer matches the catalog.")
+    await _archive_navigation(page, lambda: page.click(_ARCHIVE_MENU))
+    state = await _archive_state(page, 1)
+    pages = (state["total_count"] + state["page_size"] - 1) // state["page_size"]
+    selected_page = 1 if any(item["board_item_id"] == post_id for item in state["posts"]) else None
+    if selected_page is None:
+        for number in range(2, pages + 1):
+            await _select_page(page, number)
+            state = await _archive_state(page, number)
+            if any(item["board_item_id"] == post_id for item in state["posts"]):
+                selected_page = number
+                break
+    if selected_page is None:
+        raise CampusError("entity-unknown", "Selected archive parent no longer exists.")
+    await _step(page.evaluate(_CLICK_ICON_JS, post_id), "opening selected archive parent")
+    inline_parent = f'#listBody tr:has([data-act="file"][data-boarditem_no={json.dumps(post_id)}])'
+    modal = False
+    try:
+        await _step(page.wait_for_selector(_MODAL, timeout=7000), "waiting for selected file modal")
+        modal = True
+    except CampusError as error:
+        if error.code != "browser-timeout":
+            raise
+    modal_locator = f'#file_download [data-act="downloadFile"][data-id={json.dumps(file_id)}]'
+    modal_matches = await _step(page.locator(modal_locator).count(), "checking selected modal control") if modal else 0
+    if modal_matches > 1:
+        raise CampusError("entity-unknown", "Selected archive control is ambiguous.")
+    if modal_matches == 1:
+        locator = modal_locator
+    else:
+        if await _step(page.locator(inline_parent).count(), "checking selected archive row") != 1:
+            raise CampusError("entity-unknown", "Selected archive parent no longer exists.")
+        locator = f'{inline_parent} [data-act="downloadFile"][data-id={json.dumps(file_id)}]'
+        if await _step(page.locator(locator).count(), "checking selected inline control") != 1:
+            raise CampusError("entity-unknown", "Selected archive control no longer exists.")
+    return await _step(
+        resolution.transfer(
+            page,
+            OfficialAttachmentTarget(file_id, "archive", post_id, locator, None),
+            RequestPolicy(row["filename"]),
+            output_dir,
+            max_bytes=MAX_ATTACHMENT_BYTES,
+        ),
+        "fetching selected archive attachment",
+    )
 
 
 def _stale_course(course: dict[str, Any]) -> str:
@@ -438,7 +450,8 @@ def render(command: str, result: dict[str, Any], width: int) -> list[str]:
             lines.append("")
             lines.extend(_wrap_indented(f"Course: {course['label']} ({course['id']})", width))
             last_course = course["id"]
-        lines.extend(_wrap_indented(f"Archive: {row['archive_entry']['title']}", width, indent="  "))
+        kind = "Lecture" if row.get("source") == "lecture" else "Archive"
+        lines.extend(_wrap_indented(f"{kind}: {row['archive_entry']['title']}", width, indent="  "))
         lines.extend(_wrap_indented(f"File: {row['filename']}", width, indent="  "))
         lines.extend(_wrap_indented(f"Downloadable: {'yes' if row['downloadable'] else 'no'}", width, indent="  "))
         lines.append(f"  {number}. {row['entity_id']}")

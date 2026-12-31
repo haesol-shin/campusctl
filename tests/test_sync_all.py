@@ -152,7 +152,9 @@ def _document(
             + _menu()
             + """<div class="learningRow" id="LV1" data-moduletype="LV"
  data-state="N" data-openyn="Y" data-weekno="2" data-seqno="1">
- <span data-act="titleDetailContents">Fixture lesson</span></div>"""
+ <span data-act="titleDetailContents">Fixture lesson</span></div>
+<script>fetch('/api/v1/week/getStdWeekList',
+ {method:'POST',body:JSON.stringify({course_id:sessionStorage.selected})});</script>"""
         )
     elif path == "/std/task":
         body = (
@@ -244,6 +246,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.requests: list[tuple[str, str, str | None]] = []
         self.asset_referers: list[tuple[str, str | None]] = []
         self.board_paginated = False
+        self.rowless_lecture_course: str | None = None
         self.task_count_mismatch = False
         self.archive_count_mismatch = False
         self.wrong_topbar = False
@@ -384,6 +387,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self._respond({"body": {"total": 2, "course_id": cid}})
             else:
                 self._respond({"body": {"list": [{"course_id": cid}]}})
+        elif path == "/api/v1/week/getStdWeekList":
+            # A counted open lecture without a room row makes only that course's lecture part fail.
+            entry = {
+                "course_id": self.server.rowless_lecture_course,
+                "weekseq_no": "12",
+                "weekseq_nm": "Fixture lesson",
+                "module_type": "LV",
+                "learning_open_yn": "Y",
+                "attach_file_count": 2,
+            }
+            failing = json.loads(payload or b"{}").get("course_id") == entry["course_id"]
+            weeks = [{"seq_list": [{"learning_list": [entry]}]}] if failing else []
+            self._respond({"header": {"code": 200}, "body": {"week_list": weeks}})
         elif path == "/api/v1/archive/list":
             self._respond({"body": {"list": [{}], "total": 1}})
         elif path == "/api/v1/archive/getAttachFileList":
@@ -538,6 +554,7 @@ def _expected_row(domain: str, cid: str, n: int) -> dict[str, Any]:
         "size_bytes": 123,
         "downloadable": True,
         "unavailable_reason": None,
+        "source": "archive",
     }
 
 
@@ -1647,3 +1664,41 @@ def test_course_discovery_reads_every_listed_term(tmp_path: Path, monkeypatch: p
 
         found = asyncio.run(discover())
         assert [(course["course_id"], course["term"]) for course in found] == list(TERM_OF.items())
+
+
+@pytest.mark.parametrize("domains", [("notices", "materials"), ("lectures", "materials")])
+def test_failed_lecture_files_keep_fresh_archive_rows_and_previous_lecture_rows(
+    domains: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = {
+        **_expected_row("materials", IDS[3], 4),
+        "entity_id": f"cnu_lms_material:{IDS[3]}:lecture:71",
+        "file_id": "71",
+        "archive_entry": {"board_item_id": "12", "title": "Fixture lesson"},
+        "source": "lecture",
+    }
+    stale_archive = {**_expected_row("materials", IDS[3], 4), "display_name": "Earlier handout.pdf"}
+    write_domain_catalog(
+        "materials",
+        {"courses": [COURSES[3]], "materials": [stale_archive, held]},
+        domain_catalog_path("materials", tmp_path),
+    )
+    with fixture_server() as server:
+        server.rowless_lecture_course = IDS[3]
+        config = _install_fixture(monkeypatch, server)
+        result, errors = run_sync(config, tmp_path, domains, None, collector=sync_all.sync_all, headless=True)
+        codes = [error.code for error in errors] if isinstance(errors, list) else [errors.code]
+        assert codes == ["course-sync-failed"]
+        outcome = result["domains"]["materials"]
+        assert outcome["status"] == "partial"
+        assert "lecture files, opening the lecture viewer" in outcome["errors"][0]["message"]
+        catalog = read_domain_catalog("materials", domain_catalog_path("materials", tmp_path))
+        assert catalog["failed_courses"] == [
+            {"course_id": IDS[3], "label": "Fixture Course 4", "reason": "course-sync-failed"}
+        ]
+        assert outcome["result"]["failed_courses"] == catalog["failed_courses"]
+        assert [row for row in catalog["materials"] if row["course"]["id"] == IDS[3]] == [
+            _expected_row("materials", IDS[3], 4),
+            held,
+        ]
+        assert len(catalog["materials"]) == len(IDS) + 1
